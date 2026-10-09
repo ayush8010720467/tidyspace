@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["src-tauri", "crates/core"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Proprietary"
+
+# Size-optimised release profile: see https://tauri.app/concept/size/
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true
