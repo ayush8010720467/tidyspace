@@ -7,10 +7,13 @@ pub mod category;
 pub mod cleanup;
 pub mod dupes;
 pub mod index;
+pub mod memory;
 pub mod platform;
 pub mod rules;
 pub mod safety;
 pub mod scanner;
+pub mod settings;
+pub mod startup;
 #[cfg(test)]
 mod test_util;
 
@@ -20,6 +23,7 @@ pub use dupes::{CloneReport, DupeProgress, DupeReport};
 pub use index::{Candidate, CandidateGroup, DirListing, Index, Node, NodeKind, ScanSummary};
 pub use platform::{current, PlatformApi, VolumeInfo};
 pub use scanner::{Progress, ScanOptions};
+pub use settings::Settings;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -34,3 +38,8 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// Seconds since the epoch.
+pub fn index_now() -> i64 {
+    index::now()
+}

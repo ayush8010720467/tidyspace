@@ -1,13 +1,18 @@
 mod commands;
+mod shell;
 
 use commands::AppState;
+use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
-use tauri::Manager;
+use tauri::{Manager, RunEvent, WindowEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .setup(|app| {
+    // `--background`: start in the menu bar only (used for login launches and measuring).
+    let background = std::env::args().any(|a| a == "--background");
+
+    let app = tauri::Builder::default()
+        .setup(move |app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             let db_path = dir.join("index.db");
@@ -18,8 +23,25 @@ pub fn run() {
                 scan_cancel: Mutex::new(None),
                 rules: tidyspace_core::rules::builtin(),
                 dupe_cancel: Mutex::new(None),
+                sampler: Mutex::new(Default::default()),
+                pending_scan: AtomicBool::new(false),
             });
+            shell::create_tray(app.handle())?;
+            if background {
+                shell::on_last_window_closed(app.handle());
+            } else {
+                shell::show_main(app.handle())?;
+            }
+            shell::spawn_monitor(app.handle().clone());
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::Destroyed = event {
+                let app = window.app_handle();
+                if app.webview_windows().is_empty() {
+                    shell::on_last_window_closed(app);
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::volume_info,
@@ -38,7 +60,31 @@ pub fn run() {
             commands::cancel_scan,
             commands::reveal_in_finder,
             commands::open_full_disk_access,
+            commands::memory_snapshot,
+            commands::quit_app,
+            commands::launch_items,
+            commands::open_login_items,
+            commands::get_settings,
+            commands::set_settings,
+            commands::full_disk_access,
+            commands::take_pending_scan,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running TidySpace");
+        .build(tauri::generate_context!())
+        .expect("error while building TidySpace");
+
+    app.run(|app, event| match event {
+        // Closing the last window: stay in the menu bar unless the user turned that off.
+        RunEvent::ExitRequested { api, code: None, .. } => {
+            let keep = app.state::<AppState>().reader.lock().unwrap().settings().map_or(true, |s| s.keep_in_menu_bar);
+            if keep {
+                api.prevent_exit();
+            }
+        }
+        // Clicking the Dock icon with no window open.
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { has_visible_windows: false, .. } => {
+            let _ = shell::show_main(app);
+        }
+        _ => {}
+    });
 }

@@ -152,6 +152,66 @@ export type DupeEvent =
   | { kind: "cancelled" }
   | { kind: "failed"; message: string };
 
+export type Pressure = "normal" | "warning" | "critical";
+
+export interface SystemMemory {
+  total: number;
+  used: number;
+  app: number;
+  wired: number;
+  compressed: number;
+  cached: number;
+  swapUsed: number;
+  pressure: Pressure;
+}
+
+export type AppKind = "app" | "menuBar" | "background" | "system";
+
+export interface AppUsage {
+  key: string;
+  name: string;
+  bundleId: string | null;
+  kind: AppKind;
+  memory: number;
+  cpu: number;
+  processes: number;
+  started: number;
+  lastActive: number | null;
+  isActive: boolean;
+  protected: string | null;
+  idleHeavy: boolean;
+  pids: [number, number][];
+}
+
+export interface MemorySnapshot {
+  system: SystemMemory;
+  apps: AppUsage[];
+  trackingSince: number;
+}
+
+export interface QuitResult {
+  signalled: number;
+  refused: string[];
+}
+
+export interface LaunchItem {
+  label: string;
+  plist: string;
+  program: string | null;
+  scope: "user" | "allUsers" | "system";
+  runAtLoad: boolean;
+  keepAlive: boolean;
+  disabled: boolean;
+  running: boolean;
+}
+
+export interface Settings {
+  menuBarFreeSpace: boolean;
+  keepInMenuBar: boolean;
+  staleDays: number;
+  onboarded: boolean;
+}
+
 export type ScanEvent =
   | { kind: "progress"; files: number; dirs: number; bytes: number; current: string }
   | { kind: "done"; summary: ScanSummary | null }
@@ -171,6 +231,14 @@ export const cancelScan = () => invoke<void>("cancel_scan");
 export const revealInFinder = (path: string) => invoke<void>("reveal_in_finder", { path });
 export const openFullDiskAccess = () => invoke<void>("open_full_disk_access");
 
+export const memorySnapshot = () => invoke<MemorySnapshot>("memory_snapshot");
+export const quitApp = (pids: [number, number][], force: boolean) => invoke<QuitResult>("quit_app", { pids, force });
+export const launchItems = () => invoke<LaunchItem[]>("launch_items");
+export const openLoginItems = () => invoke<void>("open_login_items");
+export const getSettings = () => invoke<Settings>("get_settings");
+export const setSettings = (settings: Settings) => invoke<void>("set_settings", { settings });
+export const fullDiskAccess = () => invoke<boolean>("full_disk_access");
+export const takePendingScan = () => invoke<boolean>("take_pending_scan");
 export const cancelDuplicates = () => invoke<void>("cancel_duplicates");
 export const replaceWithClones = (keep: string, extras: string[]) =>
   invoke<CloneReport>("replace_with_clones", { keep, extras });

@@ -6,9 +6,10 @@ set -euo pipefail
 IDLE_SECS="${1:-20}"
 DMG_BUDGET_MB=15
 APP_BUDGET_MB=40
-# Window open. WebKit's GPU process alone holds ~10 MB of window surfaces at 960x640 on Retina.
-# The plan's < 60 MB target is for menu-bar-only idle (window closed), measured once tray mode lands.
-RAM_BUDGET_MB=80
+# Window open, page showing real scan data: app (~38 MB incl. menu bar + monitor) plus
+# WebKit's page, GPU and network processes (~40-50 MB, GPU surfaces vary run to run).
+# TidySpace idles in the menu bar with the window closed; that's the < 60 MB target below.
+RAM_BUDGET_MB=100
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 bundle="$root/target/release/bundle"
@@ -31,7 +32,25 @@ if [[ -n "$dmg" ]]; then
   check "DMG" "$(mb "$(stat -f%z "$dmg")")" "$DMG_BUDGET_MB"
 fi
 
-# WebKit's helper processes (WebContent, Networking, GPU) are XPC services spawned by
+# The first launch of a new build carries macOS's one-time checks (+30-40 MB in the app
+# process), so warm up once before measuring.
+"$app/Contents/MacOS/tidyspace" &
+warm=$!
+sleep 8
+kill "$warm" 2>/dev/null || true
+wait "$warm" 2>/dev/null || true
+
+# Menu bar only (window closed): the plan's < 60 MB idle target. No WebKit at all.
+MENU_BAR_BUDGET_MB=60
+"$app/Contents/MacOS/tidyspace" --background &
+bg=$!
+sleep "$IDLE_SECS"
+bg_mb=$(footprint -p "$bg" 2>/dev/null | awk '/phys_footprint:/ { v = $2; if ($3 ~ /^G/) v *= 1024; else if ($3 ~ /^K/) v /= 1024; printf "%.1f", v; exit }')
+kill "$bg" 2>/dev/null || true
+wait "$bg" 2>/dev/null || true
+check "Menu bar only" "${bg_mb:-999}" "$MENU_BAR_BUDGET_MB"
+
+# Window open. WebKit's helper processes (WebContent, Networking, GPU) are XPC services spawned by
 # launchd, so attribute them by diffing the WebKit pids that exist before and after launch.
 webkit_pids() { pgrep -f 'com.apple.WebKit' | sort || true; }
 before="$(webkit_pids)"
@@ -39,9 +58,16 @@ before="$(webkit_pids)"
 "$app/Contents/MacOS/tidyspace" &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
+# Identify our helpers soon after launch, at most one of each kind, so WebKit processes
+# that other apps start during the idle period aren't counted as ours.
+sleep 5
+new_pids=""
+for kind in WebContent GPU Networking; do
+  p="$(comm -13 <(echo "$before") <(webkit_pids) | while read -r q; do
+    ps -o command= -p "$q" | grep -q "WebKit.$kind" && echo "$q"; done | head -1 || true)"
+  new_pids="$new_pids $p"
+done
 sleep "$IDLE_SECS"
-
-new_pids="$(comm -13 <(echo "$before") <(webkit_pids) | tr '\n' ' ')"
 footprint_mb() { # pid... -> summed phys_footprint in MB (what Activity Monitor shows)
   local total=0 kb
   for p in "$@"; do

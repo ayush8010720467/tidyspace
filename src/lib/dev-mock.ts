@@ -123,6 +123,34 @@ const dupeReport = {
 };
 (dupeReport as { reclaimable?: number }).reclaimable = dupeReport.groups.reduce((t, g) => t + g.reclaimable, 0);
 
+let mockSettings = { menuBarFreeSpace: true, keepInMenuBar: true, staleDays: 180, onboarded: true };
+const app = (name: string, gb: number, kind: string, extra: Partial<Record<string, unknown>> = {}) => ({
+  key: `/Applications/${name}.app`, name, bundleId: null, kind, memory: gb * GB, cpu: Math.random() * 8, processes: 1,
+  started: now - 5 * 3600, lastActive: now - 600, isActive: false, protected: null, idleHeavy: false, pids: [[1, 1]], ...extra,
+});
+const memory = {
+  system: { total: 17.2 * GB, used: 13.4 * GB, app: 8.5 * GB, wired: 3.6 * GB, compressed: 1.3 * GB, cached: 3.2 * GB, swapUsed: 6.5 * GB, pressure: "warning" },
+  trackingSince: now - 3 * 3600,
+  apps: [
+    app("Google Chrome", 5.3, "app", { processes: 32, lastActive: now - 2 * 3600, idleHeavy: true, cpu: 12.4 }),
+    app("Android Studio", 3.76, "background", { processes: 3, lastActive: null, idleHeavy: true }),
+    { ...app("macOS system processes", 2.4, "system", { processes: 349 }), key: "system:macOS", protected: "Part of macOS", lastActive: null },
+    app("Cursor", 2.24, "app", { processes: 20, isActive: true, cpu: 35.2 }),
+    app("Claude", 1.49, "app", { processes: 20, lastActive: now - 300 }),
+    app("claude", 0.57, "background", { processes: 2, key: "/Users/you/.local/share/claude/versions/2.1.295", lastActive: null }),
+    app("Notion", 0.44, "app", { processes: 7, lastActive: now - 50 * 60 }),
+    app("iTerm2", 0.26, "app", { lastActive: now - 30 }),
+    app("node", 0.24, "background", { processes: 2, key: "/Users/you/.nvm/versions/node/v22/bin/node", lastActive: null }),
+    { ...app("TidySpace", 0.03, "app"), protected: "This is TidySpace" },
+  ],
+};
+const startup = [
+  { label: "com.google.keystone.agent", plist: "/Users/you/Library/LaunchAgents/com.google.keystone.agent.plist", program: "/Users/you/Library/Google/GoogleSoftwareUpdate/GoogleSoftwareUpdate.bundle/Contents/Resources/GoogleSoftwareUpdateAgent.app/Contents/MacOS/GoogleSoftwareUpdateAgent", scope: "user", runAtLoad: true, keepAlive: false, disabled: false, running: false },
+  { label: "homebrew.mxcl.postgresql@16", plist: "/Users/you/Library/LaunchAgents/homebrew.mxcl.postgresql@16.plist", program: "/usr/local/opt/postgresql@16/bin/postgres", scope: "user", runAtLoad: true, keepAlive: true, disabled: false, running: true },
+  { label: "com.wacom.wacomtablet", plist: "/Library/LaunchAgents/com.wacom.wacomtablet.plist", program: "/Library/Application Support/Tablet/WacomTabletDriver.app/Contents/MacOS/WacomTabletDriver", scope: "allUsers", runAtLoad: true, keepAlive: true, disabled: false, running: true },
+  { label: "us.zoom.ZoomDaemon", plist: "/Library/LaunchDaemons/us.zoom.ZoomDaemon.plist", program: "/Library/PrivilegedHelperTools/us.zoom.ZoomDaemon", scope: "system", runAtLoad: true, keepAlive: true, disabled: false, running: false },
+];
+
 export function installDevMock() {
   mockIPC((cmd, args) => {
     const a = (args ?? {}) as Record<string, unknown>;
@@ -133,6 +161,21 @@ export function installDevMock() {
         return summary;
       case "cleanup_candidates":
         return candidates;
+      case "memory_snapshot":
+        return memory;
+      case "launch_items":
+        return startup;
+      case "quit_app":
+        return { signalled: 1, refused: [] };
+      case "get_settings":
+        return mockSettings;
+      case "set_settings":
+        mockSettings = a.settings as typeof mockSettings;
+        return null;
+      case "full_disk_access":
+        return false;
+      case "take_pending_scan":
+        return false;
       case "suggestions":
         return suggested;
       case "find_duplicates": {

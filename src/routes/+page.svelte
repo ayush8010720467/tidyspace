@@ -3,6 +3,7 @@
   import { CATEGORIES } from "$lib/categories";
   import { formatAgo, formatBytes, formatCount } from "$lib/format";
   import { scan } from "$lib/scan.svelte";
+  import { settings } from "$lib/settings.svelte";
   import CapacityBar from "$lib/components/CapacityBar.svelte";
   import CategoryBars from "$lib/components/CategoryBars.svelte";
   import CleanupCard from "$lib/components/CleanupCard.svelte";
@@ -78,7 +79,7 @@
   <ScanProgress />
 
   {#if summary}
-    {#if summary.denied > 0}
+    {#if summary.denied > 0 && settings.fda === false}
       <div class="notice">
         <span>
           {formatCount(summary.denied)} folders couldn't be read, so some space is counted as system data.

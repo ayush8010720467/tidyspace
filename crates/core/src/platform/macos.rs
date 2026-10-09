@@ -1,4 +1,5 @@
-use super::{CloneInfo, DirEntry, EntryKind, PlatformApi, VolumeInfo};
+use super::{CloneInfo, DirEntry, EntryKind, PlatformApi, ProcessInfo, RunningApp, VolumeInfo};
+use crate::memory::{Pressure, SystemMemory};
 use crate::{Error, Result};
 use std::ffi::{CString, OsStr};
 use std::os::unix::ffi::OsStrExt;
@@ -76,6 +77,167 @@ impl PlatformApi for MacOs {
         Ok(())
     }
 
+    // libc marks its mach bindings deprecated in favour of the `mach2` crate; they're
+    // still correct, and two calls don't justify another dependency.
+    #[allow(deprecated)]
+    fn system_memory(&self) -> Option<SystemMemory> {
+        let total: u64 = sysctl("hw.memsize")?;
+        let page: u64 = sysctl::<u32>("vm.pagesize").map(u64::from).or_else(|| sysctl::<u64>("vm.pagesize"))?;
+        let mut vm: libc::vm_statistics64 = unsafe { std::mem::zeroed() };
+        let mut count = (std::mem::size_of::<libc::vm_statistics64>() / std::mem::size_of::<libc::integer_t>()) as u32;
+        // SAFETY: vm is a valid out-buffer of `count` integers.
+        let kr = unsafe {
+            libc::host_statistics64(libc::mach_host_self(), libc::HOST_VM_INFO64, (&mut vm as *mut libc::vm_statistics64).cast(), &mut count)
+        };
+        if kr != 0 {
+            return None;
+        }
+        let pages = |n: u32| u64::from(n) * page;
+        // Activity Monitor's definitions.
+        let app = pages(vm.internal_page_count.saturating_sub(vm.purgeable_count));
+        let wired = pages(vm.wire_count);
+        let compressed = pages(vm.compressor_page_count);
+        let swap: Option<libc::xsw_usage> = sysctl("vm.swapusage");
+        let pressure = match sysctl::<i32>("kern.memorystatus_vm_pressure_level") {
+            Some(4) => Pressure::Critical,
+            Some(2) => Pressure::Warning,
+            _ => Pressure::Normal,
+        };
+        Some(SystemMemory {
+            total,
+            used: app + wired + compressed,
+            app,
+            wired,
+            compressed,
+            cached: pages(vm.external_page_count) + pages(vm.purgeable_count),
+            swap_used: swap.map_or(0, |s| s.xsu_used),
+            pressure,
+        })
+    }
+
+    fn current_uid(&self) -> u32 {
+        unsafe { libc::getuid() }
+    }
+
+    fn list_processes(&self) -> Vec<ProcessInfo> {
+        let mut pids = vec![0i32; 4096];
+        // SAFETY: the buffer holds `len` bytes of pids.
+        let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), (pids.len() * 4) as i32) };
+        if n <= 0 {
+            return Vec::new();
+        }
+        pids.truncate(n as usize);
+        pids.into_iter().filter(|p| *p > 0).filter_map(|p| self.process_info(p)).collect()
+    }
+
+    fn running_executables(&self) -> std::collections::HashSet<PathBuf> {
+        let mut pids = vec![0i32; 4096];
+        let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), (pids.len() * 4) as i32) };
+        pids.truncate(n.max(0) as usize);
+        let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        pids.into_iter()
+            .filter_map(|pid| {
+                let len = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+                (len > 0).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..len as usize])))
+            })
+            .collect()
+    }
+
+    fn process_info(&self, pid: i32) -> Option<ProcessInfo> {
+        let mut bsd: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+        // SAFETY: bsd is a valid out-buffer of `size` bytes.
+        if unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&mut bsd as *mut libc::proc_bsdinfo).cast(), size) } != size {
+            return None;
+        }
+        let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: buf is valid for its length.
+        let len = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+        if len <= 0 {
+            return None;
+        }
+        buf.truncate(len as usize);
+        let mut ri: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
+        // SAFETY: ri is a valid rusage_info_v4 out-buffer. Fails for other users' processes.
+        let (footprint, cpu_ns) =
+            if unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, (&mut ri as *mut libc::rusage_info_v4).cast()) } == 0 {
+                (ri.ri_phys_footprint, abs_to_ns(ri.ri_user_time + ri.ri_system_time))
+            } else {
+                (0, 0)
+            };
+        Some(ProcessInfo {
+            pid,
+            ppid: bsd.pbi_ppid as i32,
+            uid: bsd.pbi_uid,
+            path: PathBuf::from(std::ffi::OsStr::from_bytes(&buf)),
+            footprint,
+            cpu_ns,
+            started: bsd.pbi_start_tvsec as i64,
+        })
+    }
+
+    fn running_app(&self, pid: i32) -> Option<RunningApp> {
+        use objc2::rc::autoreleasepool;
+        use objc2_app_kit::NSRunningApplication;
+        autoreleasepool(|_| {
+            let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
+            Some(RunningApp {
+                name: app.localizedName().map(|n| n.to_string()),
+                bundle_id: app.bundleIdentifier().map(|n| n.to_string()),
+                policy: app.activationPolicy().0,
+            })
+        })
+    }
+
+    fn frontmost_pid(&self) -> Option<i32> {
+        use objc2::rc::autoreleasepool;
+        use objc2_app_kit::NSWorkspace;
+        autoreleasepool(|_| NSWorkspace::sharedWorkspace().frontmostApplication().map(|a| a.processIdentifier()))
+    }
+
+    fn has_full_disk_access(&self) -> bool {
+        // The privacy database is readable only with Full Disk Access. Opening it reads
+        // nothing; it's the standard probe.
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        let probe = home.join("Library/Application Support/com.apple.TCC/TCC.db");
+        match std::fs::File::open(&probe) {
+            Ok(_) => true,
+            Err(e) => e.kind() != std::io::ErrorKind::PermissionDenied,
+        }
+    }
+
+    fn process_name(&self, pid: i32) -> Option<String> {
+        // KERN_PROCARGS2: argc, the exec path, padding NULs, then argv.
+        let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+        let mut buf = vec![0u8; 8192];
+        let mut len = buf.len();
+        // SAFETY: buf is valid for `len` bytes.
+        let rc = unsafe { libc::sysctl(mib.as_mut_ptr(), 3, buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) };
+        if rc != 0 || len < 4 {
+            return None;
+        }
+        let rest = &buf[4..len];
+        let after_exec = rest.iter().position(|b| *b == 0)?;
+        let argv0_start = after_exec + rest[after_exec..].iter().position(|b| *b != 0)?;
+        let argv0_end = argv0_start + rest[argv0_start..].iter().position(|b| *b == 0)?;
+        let argv0 = std::str::from_utf8(&rest[argv0_start..argv0_end]).ok()?;
+        Path::new(argv0).file_name().map(|n| n.to_string_lossy().trim_start_matches('-').to_string())
+    }
+
+    fn terminate_app(&self, pid: i32, force: bool) -> bool {
+        use objc2::rc::autoreleasepool;
+        use objc2_app_kit::NSRunningApplication;
+        autoreleasepool(|_| {
+            NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+                .is_some_and(|app| if force { app.forceTerminate() } else { app.terminate() })
+        })
+    }
+
+    fn signal(&self, pid: i32, force: bool) -> bool {
+        // SAFETY: plain syscall; the caller verified the pid's identity just before.
+        unsafe { libc::kill(pid, if force { libc::SIGKILL } else { libc::SIGTERM }) == 0 }
+    }
+
     fn move_to_trash(&self, path: &Path) -> std::result::Result<PathBuf, String> {
         use objc2::rc::autoreleasepool;
         use objc2_foundation::{NSFileManager, NSString, NSURL};
@@ -118,6 +280,28 @@ impl PlatformApi for MacOs {
             purgeable,
         })
     }
+}
+
+/// Reads a fixed-size sysctl value by name.
+fn sysctl<T: Copy>(name: &str) -> Option<T> {
+    let name = CString::new(name).ok()?;
+    let mut value: std::mem::MaybeUninit<T> = std::mem::MaybeUninit::uninit();
+    let mut len = std::mem::size_of::<T>();
+    // SAFETY: value is a valid out-buffer of `len` bytes; the size check guards the read.
+    let rc = unsafe { libc::sysctlbyname(name.as_ptr(), value.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) };
+    (rc == 0 && len == std::mem::size_of::<T>()).then(|| unsafe { value.assume_init() })
+}
+
+/// Mach absolute time units to nanoseconds (1:1 on Intel, 125:3 on Apple silicon).
+#[allow(deprecated)] // see system_memory
+fn abs_to_ns(t: u64) -> u64 {
+    static TIMEBASE: std::sync::OnceLock<(u64, u64)> = std::sync::OnceLock::new();
+    let (numer, denom) = *TIMEBASE.get_or_init(|| {
+        let mut tb = libc::mach_timebase_info { numer: 1, denom: 1 };
+        unsafe { libc::mach_timebase_info(&mut tb) };
+        (u64::from(tb.numer), u64::from(tb.denom.max(1)))
+    });
+    (t as u128 * numer as u128 / denom as u128) as u64
 }
 
 /// `NSURLVolumeAvailableCapacityForImportantUsageKey`: free space plus what macOS
@@ -502,6 +686,19 @@ mod tests {
         assert_eq!(ib.private_size, 0, "deleting a clone frees nothing");
         assert!(ic.private_size >= 1 << 20, "a real copy frees its size");
         assert!(MacOs.clone_file(&a, &b).is_err(), "never overwrites an existing file");
+    }
+
+    #[test]
+    fn reads_system_memory_and_own_process() {
+        let m = MacOs.system_memory().unwrap();
+        assert!(m.total >= 2 << 30, "{m:?}");
+        assert!(m.used > 0 && m.used <= m.total, "{m:?}");
+        let me = MacOs.process_info(std::process::id() as i32).unwrap();
+        assert!(me.footprint > 0);
+        assert_eq!(me.uid, MacOs.current_uid());
+        assert!(MacOs.list_processes().iter().any(|p| p.pid == me.pid));
+        // launchd belongs to root: either hidden from us, or visible as root's.
+        assert!(MacOs.process_info(1).is_none_or(|p| p.uid == 0));
     }
 
     #[test]

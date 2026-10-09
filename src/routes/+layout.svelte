@@ -1,7 +1,11 @@
 <script lang="ts">
   import { onMount, type Snippet } from "svelte";
+  import { goto } from "$app/navigation";
   import { page } from "$app/state";
+  import { listen } from "@tauri-apps/api/event";
+  import { takePendingScan } from "$lib/api";
   import { scan } from "$lib/scan.svelte";
+  import { settings } from "$lib/settings.svelte";
 
   let { children }: { children: Snippet } = $props();
 
@@ -10,14 +14,34 @@
     { href: "/explore", label: "Explore" },
     { href: "/clean", label: "Clean up" },
     { href: "/duplicates", label: "Duplicates" },
+    { href: "/memory", label: "Memory" },
+    { href: "/settings", label: "Settings" },
   ];
+
+  // "Scan Now" from the menu bar.
+  async function runPendingScan() {
+    if (await takePendingScan()) {
+      if (page.url.pathname === "/welcome") await goto("/");
+      scan.start();
+    }
+  }
 
   onMount(() => {
     scan.load();
+    settings.load().then(() => {
+      if (!settings.value?.onboarded && page.url.pathname !== "/welcome") goto("/welcome");
+      runPendingScan();
+    });
+    const unlisten = listen("pending-scan", runPendingScan).catch(() => () => {});
+    return () => {
+      unlisten.then((f) => f());
+    };
   });
+
+  let chromeless = $derived(page.url.pathname === "/welcome");
 </script>
 
-<div class="app">
+<div class="app" class:chromeless>
   <nav>
     <div class="brand">TidySpace</div>
     {#each nav as item (item.href)}
@@ -112,6 +136,12 @@
     display: grid;
     grid-template-columns: 180px 1fr;
     height: 100vh;
+  }
+  .app.chromeless {
+    grid-template-columns: 1fr;
+  }
+  .app.chromeless nav {
+    display: none;
   }
   nav {
     background: var(--sidebar);

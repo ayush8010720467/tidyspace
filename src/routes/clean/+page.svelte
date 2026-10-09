@@ -13,6 +13,7 @@
   } from "$lib/api";
   import { formatAgo, formatBytes, formatCount } from "$lib/format";
   import { scan } from "$lib/scan.svelte";
+  import { settings } from "$lib/settings.svelte";
   import ConfirmDialog from "$lib/components/ConfirmDialog.svelte";
   import RiskBadge from "$lib/components/RiskBadge.svelte";
   import ScanButton from "$lib/components/ScanButton.svelte";
@@ -23,7 +24,7 @@
     { days: 365, label: "1 year" },
   ];
 
-  let staleDays = $state(180);
+  let staleDays = $state(settings.value?.staleDays ?? 180);
   let groups = $state<CandidateGroup[]>([]);
   let history = $state<CleanupEntry[]>([]);
   let selected = $state(new Set<string>());

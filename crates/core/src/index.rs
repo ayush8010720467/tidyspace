@@ -212,6 +212,7 @@ impl Index {
         }
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(crate::dupes::HASH_SCHEMA)?;
+        conn.execute_batch(crate::settings::SETTINGS_SCHEMA)?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Index { conn })
     }

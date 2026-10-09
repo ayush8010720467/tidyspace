@@ -7,7 +7,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
+use tidyspace_core::memory::{MemorySampler, MemorySnapshot, QuitResult};
 use tidyspace_core::rules::Rule;
+use tidyspace_core::startup::LaunchItem;
+use tidyspace_core::Settings;
 use tidyspace_core::{
     scanner, CandidateGroup, Classifier, CleanupEntry, CleanupReport, CloneReport, DirListing, DupeProgress,
     DupeReport, Index, Progress, ScanOptions, ScanSummary, SuggestOptions, UndoReport, VolumeInfo,
@@ -27,6 +30,9 @@ pub struct AppState {
     pub rules: Vec<Rule>,
     /// Set while a duplicate search is running; storing `true` cancels it.
     pub dupe_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    pub sampler: Mutex<MemorySampler>,
+    /// "Scan Now" was chosen from the menu bar before the window could react.
+    pub pending_scan: AtomicBool,
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -165,6 +171,63 @@ pub fn replace_with_clones(state: State<AppState>, keep: String, extras: Vec<Str
         .unwrap()
         .replace_with_clones(&keep, &extras, &scanner::home_dir(), tidyspace_core::current())
         .map_err(err)
+}
+
+/// Memory pressure plus the user's apps ranked by real memory use.
+#[tauri::command]
+pub fn memory_snapshot(state: State<AppState>) -> Result<MemorySnapshot, String> {
+    state
+        .sampler
+        .lock()
+        .unwrap()
+        .sample(tidyspace_core::current(), std::process::id() as i32, tidyspace_core::index_now())
+        .ok_or_else(|| "Couldn't read memory statistics".into())
+}
+
+/// Quits an app (or its processes). Each (pid, start time) is re-verified first.
+#[tauri::command]
+pub fn quit_app(pids: Vec<(i32, i64)>, force: bool) -> QuitResult {
+    tidyspace_core::memory::quit(tidyspace_core::current(), std::process::id() as i32, &pids, force)
+}
+
+#[tauri::command]
+pub fn launch_items() -> Vec<LaunchItem> {
+    let running = tidyspace_core::current().running_executables();
+    tidyspace_core::startup::launch_items(&scanner::home_dir(), &running)
+}
+
+/// System Settings → General → Login Items.
+#[tauri::command]
+pub fn open_login_items() -> Result<(), String> {
+    std::process::Command::new("/usr/bin/open")
+        .arg("x-apple.systempreferences:com.apple.LoginItems-Settings.extension")
+        .spawn()
+        .map_err(err)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_settings(state: State<AppState>) -> Result<Settings, String> {
+    state.reader.lock().unwrap().settings().map_err(err)
+}
+
+#[tauri::command]
+pub fn set_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> Result<(), String> {
+    let s = Settings { stale_days: settings.stale_days.clamp(30, 3650), ..settings };
+    state.reader.lock().unwrap().save_settings(&s).map_err(err)?;
+    crate::shell::refresh_tray(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn full_disk_access() -> bool {
+    tidyspace_core::current().has_full_disk_access()
+}
+
+/// True once if "Scan Now" was chosen in the menu bar since the last call.
+#[tauri::command]
+pub fn take_pending_scan(state: State<AppState>) -> bool {
+    state.pending_scan.swap(false, Relaxed)
 }
 
 /// Opens the Trash in Finder (emptying it is left to the user).

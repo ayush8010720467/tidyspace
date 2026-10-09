@@ -54,6 +54,80 @@ pub trait PlatformApi: Send + Sync {
     fn clone_file(&self, _src: &Path, _dst: &Path) -> std::result::Result<(), String> {
         Err("Cloning isn't supported on this platform".into())
     }
+
+    fn system_memory(&self) -> Option<crate::memory::SystemMemory> {
+        None
+    }
+
+    fn current_uid(&self) -> u32 {
+        u32::MAX
+    }
+
+    /// Executable paths of everything running, including other users' processes
+    /// (paths are visible even when details aren't).
+    fn running_executables(&self) -> std::collections::HashSet<PathBuf> {
+        Default::default()
+    }
+
+    /// Every process this user can inspect.
+    fn list_processes(&self) -> Vec<ProcessInfo> {
+        Vec::new()
+    }
+
+    fn process_info(&self, _pid: i32) -> Option<ProcessInfo> {
+        None
+    }
+
+    /// The GUI app behind a pid, if it is one.
+    fn running_app(&self, _pid: i32) -> Option<RunningApp> {
+        None
+    }
+
+    fn frontmost_pid(&self) -> Option<i32> {
+        None
+    }
+
+    /// Whether this app was granted Full Disk Access (unknown counts as granted).
+    fn has_full_disk_access(&self) -> bool {
+        true
+    }
+
+    /// The name a process was started as (`argv[0]`'s last component).
+    fn process_name(&self, _pid: i32) -> Option<String> {
+        None
+    }
+
+    /// Asks a GUI app to quit (it may ask to save), or force-quits it.
+    fn terminate_app(&self, _pid: i32, _force: bool) -> bool {
+        false
+    }
+
+    /// SIGTERM, or SIGKILL when `force`.
+    fn signal(&self, _pid: i32, _force: bool) -> bool {
+        false
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ProcessInfo {
+    pub pid: i32,
+    pub ppid: i32,
+    pub uid: u32,
+    pub path: PathBuf,
+    /// Physical footprint: what Activity Monitor shows as "Memory".
+    pub footprint: u64,
+    /// Total CPU time used so far, in nanoseconds.
+    pub cpu_ns: u64,
+    /// Start time, seconds since the epoch. With the pid, identifies the process.
+    pub started: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct RunningApp {
+    pub name: Option<String>,
+    pub bundle_id: Option<String>,
+    /// 0 = regular (Dock), 1 = accessory (menu bar), 2 = background only.
+    pub policy: isize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
