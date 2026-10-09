@@ -17,6 +17,7 @@ pub fn run() {
                 reader: Mutex::new(reader),
                 scan_cancel: Mutex::new(None),
                 rules: tidyspace_core::rules::builtin(),
+                dupe_cancel: Mutex::new(None),
             });
             Ok(())
         })
@@ -30,6 +31,9 @@ pub fn run() {
             commands::cleanup_history,
             commands::undo_cleanup,
             commands::open_trash,
+            commands::find_duplicates,
+            commands::cancel_duplicates,
+            commands::replace_with_clones,
             commands::start_scan,
             commands::cancel_scan,
             commands::reveal_in_finder,

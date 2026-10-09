@@ -117,6 +117,41 @@ export interface UndoReport {
   failed: Failed[];
 }
 
+export interface DupeFile {
+  path: string;
+  bytes: number;
+  /** What removing this copy actually frees (0 for an APFS clone). */
+  reclaimable: number;
+  lastUsed: number;
+  keep: boolean;
+}
+
+export interface DupeGroup {
+  size: number;
+  hash: string;
+  files: DupeFile[];
+  reclaimable: number;
+}
+
+export interface DupeReport {
+  groups: DupeGroup[];
+  reclaimable: number;
+  filesCompared: number;
+  bytesRead: number;
+}
+
+export interface CloneReport {
+  replaced: Moved[];
+  failed: Failed[];
+  bytes: number;
+}
+
+export type DupeEvent =
+  | { kind: "progress"; stage: number; done: number; total: number; bytesRead: number }
+  | { kind: "done"; report: DupeReport }
+  | { kind: "cancelled" }
+  | { kind: "failed"; message: string };
+
 export type ScanEvent =
   | { kind: "progress"; files: number; dirs: number; bytes: number; current: string }
   | { kind: "done"; summary: ScanSummary | null }
@@ -135,6 +170,16 @@ export const openTrash = () => invoke<void>("open_trash");
 export const cancelScan = () => invoke<void>("cancel_scan");
 export const revealInFinder = (path: string) => invoke<void>("reveal_in_finder", { path });
 export const openFullDiskAccess = () => invoke<void>("open_full_disk_access");
+
+export const cancelDuplicates = () => invoke<void>("cancel_duplicates");
+export const replaceWithClones = (keep: string, extras: string[]) =>
+  invoke<CloneReport>("replace_with_clones", { keep, extras });
+
+export function findDuplicates(onEvent: (e: DupeEvent) => void): Promise<void> {
+  const channel = new Channel<DupeEvent>();
+  channel.onmessage = onEvent;
+  return invoke("find_duplicates", { onEvent: channel });
+}
 
 export function startScan(onEvent: (e: ScanEvent) => void): Promise<void> {
   const channel = new Channel<ScanEvent>();

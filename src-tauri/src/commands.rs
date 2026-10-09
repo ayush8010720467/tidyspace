@@ -9,8 +9,8 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 use tidyspace_core::rules::Rule;
 use tidyspace_core::{
-    scanner, CandidateGroup, Classifier, CleanupEntry, CleanupReport, DirListing, Index, Progress, ScanOptions,
-    ScanSummary, SuggestOptions, UndoReport, VolumeInfo,
+    scanner, CandidateGroup, Classifier, CleanupEntry, CleanupReport, CloneReport, DirListing, DupeProgress,
+    DupeReport, Index, Progress, ScanOptions, ScanSummary, SuggestOptions, UndoReport, VolumeInfo,
 };
 
 /// Files at least this large are listed individually in the explorer.
@@ -25,6 +25,8 @@ pub struct AppState {
     /// Set while a scan is running; storing `true` cancels it.
     pub scan_cancel: Mutex<Option<Arc<AtomicBool>>>,
     pub rules: Vec<Rule>,
+    /// Set while a duplicate search is running; storing `true` cancels it.
+    pub dupe_cancel: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -83,6 +85,86 @@ pub fn cleanup_history(state: State<AppState>) -> Result<Vec<CleanupEntry>, Stri
 #[tauri::command]
 pub fn undo_cleanup(state: State<AppState>, id: i64) -> Result<UndoReport, String> {
     state.reader.lock().unwrap().undo_cleanup(id).map_err(err)
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum DupeEvent {
+    Progress { stage: u64, done: u64, total: u64, bytes_read: u64 },
+    Done { report: DupeReport },
+    Cancelled,
+    Failed { message: String },
+}
+
+/// Searches the last scan for exact duplicates in the background.
+#[tauri::command]
+pub fn find_duplicates(app: AppHandle, state: State<AppState>, on_event: Channel<DupeEvent>) -> Result<(), String> {
+    if state.scan_cancel.lock().unwrap().is_some() {
+        return Err("Wait for the scan to finish first".into());
+    }
+    let cancel = {
+        let mut slot = state.dupe_cancel.lock().unwrap();
+        if slot.is_some() {
+            return Err("Already looking for duplicates".into());
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        *slot = Some(cancel.clone());
+        cancel
+    };
+    let db_path = state.db_path.clone();
+
+    std::thread::Builder::new()
+        .name("dupes".into())
+        .spawn(move || {
+            let progress = DupeProgress::default();
+            let done = AtomicBool::new(false);
+            let result = std::thread::scope(|s| {
+                s.spawn(|| {
+                    while !done.load(Relaxed) {
+                        let _ = on_event.send(DupeEvent::Progress {
+                            stage: progress.stage.load(Relaxed),
+                            done: progress.done.load(Relaxed),
+                            total: progress.total.load(Relaxed),
+                            bytes_read: progress.bytes_read.load(Relaxed),
+                        });
+                        std::thread::sleep(Duration::from_millis(250));
+                    }
+                });
+                let result = Index::open(&db_path).map_err(err).and_then(|mut idx| {
+                    idx.find_duplicates(&scanner::home_dir(), tidyspace_core::current(), 1 << 20, &progress, &cancel)
+                        .map_err(err)
+                });
+                done.store(true, Relaxed);
+                result
+            });
+            let event = match result {
+                Ok(Some(report)) => DupeEvent::Done { report },
+                Ok(None) => DupeEvent::Cancelled,
+                Err(message) => DupeEvent::Failed { message },
+            };
+            *app.state::<AppState>().dupe_cancel.lock().unwrap() = None;
+            let _ = on_event.send(event);
+        })
+        .map_err(err)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn cancel_duplicates(state: State<AppState>) {
+    if let Some(cancel) = state.dupe_cancel.lock().unwrap().as_ref() {
+        cancel.store(true, Relaxed);
+    }
+}
+
+/// Turns each extra into an APFS clone of `keep`: frees the space, keeps every path.
+#[tauri::command]
+pub fn replace_with_clones(state: State<AppState>, keep: String, extras: Vec<String>) -> Result<CloneReport, String> {
+    state
+        .reader
+        .lock()
+        .unwrap()
+        .replace_with_clones(&keep, &extras, &scanner::home_dir(), tidyspace_core::current())
+        .map_err(err)
 }
 
 /// Opens the Trash in Finder (emptying it is left to the user).

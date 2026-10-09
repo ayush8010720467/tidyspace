@@ -1,4 +1,4 @@
-use super::{DirEntry, EntryKind, PlatformApi, VolumeInfo};
+use super::{CloneInfo, DirEntry, EntryKind, PlatformApi, VolumeInfo};
 use crate::{Error, Result};
 use std::ffi::{CString, OsStr};
 use std::os::unix::ffi::OsStrExt;
@@ -30,6 +30,50 @@ impl PlatformApi for MacOs {
         const SF_NOUNLINK: u32 = 0x0010_0000;
         let mask = UF_IMMUTABLE | UF_APPEND | SF_IMMUTABLE | SF_APPEND | SF_RESTRICTED | SF_NOUNLINK;
         std::fs::symlink_metadata(path).is_ok_and(|m| m.st_flags() & mask != 0)
+    }
+
+    fn clone_info(&self, path: &Path) -> Option<CloneInfo> {
+        let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
+        let mut attrs = libc::attrlist {
+            bitmapcount: libc::ATTR_BIT_MAP_COUNT,
+            reserved: 0,
+            commonattr: libc::ATTR_CMN_RETURNED_ATTRS,
+            volattr: 0,
+            dirattr: 0,
+            fileattr: 0,
+            // Extended common attributes travel in the fork slot.
+            forkattr: libc::ATTR_CMNEXT_PRIVATESIZE | libc::ATTR_CMNEXT_CLONEID,
+        };
+        let mut buf = [0u8; 64];
+        // SAFETY: attrs and buf are valid for the call; c_path is NUL-terminated.
+        let rc = unsafe {
+            libc::getattrlist(
+                c_path.as_ptr(),
+                (&mut attrs as *mut libc::attrlist).cast(),
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                libc::FSOPT_ATTR_CMN_EXTENDED | libc::FSOPT_NOFOLLOW,
+            )
+        };
+        if rc != 0 {
+            return None;
+        }
+        let mut r = Reader { buf: &buf, pos: 4 }; // skip the length
+        let (_common, _vol, _dir, _file, fork) = (r.u32(), r.u32(), r.u32(), r.u32(), r.u32());
+        let private = (fork & libc::ATTR_CMNEXT_PRIVATESIZE != 0).then(|| r.i64().max(0) as u64)?;
+        let clone_id = if fork & libc::ATTR_CMNEXT_CLONEID != 0 { r.u64() } else { 0 };
+        Some(CloneInfo { private_size: private, clone_id })
+    }
+
+    fn clone_file(&self, src: &Path, dst: &Path) -> std::result::Result<(), String> {
+        const CLONE_NOFOLLOW: u32 = 0x0001;
+        let src = CString::new(src.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+        let dst = CString::new(dst.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+        // SAFETY: both paths are NUL-terminated.
+        if unsafe { libc::clonefile(src.as_ptr(), dst.as_ptr(), CLONE_NOFOLLOW) } != 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        Ok(())
     }
 
     fn move_to_trash(&self, path: &Path) -> std::result::Result<PathBuf, String> {
@@ -441,6 +485,23 @@ mod tests {
         std::fs::rename(&trashed, &f).unwrap();
         assert_eq!(std::fs::read(&f).unwrap(), b"tidyspace");
         std::fs::remove_file(&f).unwrap();
+    }
+
+    #[test]
+    fn clones_share_their_blocks() {
+        let dir = crate::test_util::TempDir::new();
+        let (a, b, c) = (dir.0.join("a"), dir.0.join("b"), dir.0.join("c"));
+        std::fs::write(&a, vec![42u8; 1 << 20]).unwrap();
+        std::fs::write(&c, vec![42u8; 1 << 20]).unwrap(); // same bytes, separate copy
+        MacOs.clone_file(&a, &b).unwrap();
+        assert_eq!(std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap());
+
+        let (ia, ib, ic) = (MacOs.clone_info(&a).unwrap(), MacOs.clone_info(&b).unwrap(), MacOs.clone_info(&c).unwrap());
+        assert_eq!(ia.clone_id, ib.clone_id, "clones share a clone id");
+        assert_ne!(ia.clone_id, ic.clone_id);
+        assert_eq!(ib.private_size, 0, "deleting a clone frees nothing");
+        assert!(ic.private_size >= 1 << 20, "a real copy frees its size");
+        assert!(MacOs.clone_file(&a, &b).is_err(), "never overwrites an existing file");
     }
 
     #[test]

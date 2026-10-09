@@ -43,6 +43,23 @@ pub trait PlatformApi: Send + Sync {
     fn move_to_trash(&self, _path: &Path) -> std::result::Result<PathBuf, String> {
         Err("Moving to the Trash isn't supported on this platform".into())
     }
+
+    /// Bytes deleting this file would actually free (excludes blocks shared with APFS
+    /// clones or snapshots), and its clone family id. `None` when unknown.
+    fn clone_info(&self, _path: &Path) -> Option<CloneInfo> {
+        None
+    }
+
+    /// Creates `dst` as a copy-on-write clone of `src` (same volume, no extra space).
+    fn clone_file(&self, _src: &Path, _dst: &Path) -> std::result::Result<(), String> {
+        Err("Cloning isn't supported on this platform".into())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CloneInfo {
+    pub private_size: u64,
+    pub clone_id: u64,
 }
 
 /// The implementation for the platform we were compiled for.

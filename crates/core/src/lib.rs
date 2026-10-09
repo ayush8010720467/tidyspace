@@ -5,6 +5,7 @@
 
 pub mod category;
 pub mod cleanup;
+pub mod dupes;
 pub mod index;
 pub mod platform;
 pub mod rules;
@@ -15,6 +16,7 @@ mod test_util;
 
 pub use category::{Category, Classifier};
 pub use cleanup::{CleanupEntry, CleanupReport, SuggestOptions, UndoReport};
+pub use dupes::{CloneReport, DupeProgress, DupeReport};
 pub use index::{Candidate, CandidateGroup, DirListing, Index, Node, NodeKind, ScanSummary};
 pub use platform::{current, PlatformApi, VolumeInfo};
 pub use scanner::{Progress, ScanOptions};

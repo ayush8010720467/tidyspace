@@ -104,6 +104,25 @@ let suggested: CandidateGroup[] = [
 ].sort((a, b) => b.bytes - a.bytes);
 let history: CleanupEntry[] = [];
 
+const MB = 1e6;
+const dupe = (hash: string, size: number, paths: string[], cloneIdx = -1) => ({
+  hash,
+  size,
+  reclaimable: size * (paths.length - 1 - (cloneIdx >= 0 ? 1 : 0)),
+  files: paths.map((path, i) => ({ path, bytes: size, reclaimable: i === cloneIdx ? 0 : size, lastUsed: now - (i + 2) * 20 * day, keep: i === 0 })),
+});
+const dupeReport = {
+  filesCompared: 214,
+  bytesRead: 0.61e9,
+  groups: [
+    dupe("a1b2c3d4e5f60718", 104 * MB, ["/Users/you/Downloads/VSCodeUserSetup-x64-1.90.2.exe", "/Users/you/Downloads/VSCodeUserSetup-x64-1.90.2 (1).exe"]),
+    dupe("b1b2c3d4e5f60718", 61 * MB, ["/Users/you/Desktop/System-Design-Alex-Xu-Vol-2.pdf", "/Users/you/Downloads/System-Design-Alex-Xu-Vol-2.pdf", "/Users/you/Documents/Books/System-Design-Alex-Xu-Vol-2 copy.pdf"], 2),
+    dupe("c1b2c3d4e5f60718", 21 * MB, ["/Users/you/Downloads/site.zip", "/Users/you/Downloads/site (1).zip"]),
+    dupe("d1b2c3d4e5f60718", 8.4 * MB, ["/Users/you/Pictures/birds_2.JPG", "/Users/you/Downloads/birds_2 (1).JPG"]),
+  ],
+};
+(dupeReport as { reclaimable?: number }).reclaimable = dupeReport.groups.reduce((t, g) => t + g.reclaimable, 0);
+
 export function installDevMock() {
   mockIPC((cmd, args) => {
     const a = (args ?? {}) as Record<string, unknown>;
@@ -116,6 +135,23 @@ export function installDevMock() {
         return candidates;
       case "suggestions":
         return suggested;
+      case "find_duplicates": {
+        const send = (a.onEvent as { onmessage: (e: unknown) => void }).onmessage;
+        let done = 0;
+        const t = setInterval(() => {
+          done += 30;
+          send({ kind: "progress", stage: done < 100 ? 1 : 2, done: done % 100, total: 100, bytesRead: done * 3e6 });
+          if (done >= 210) {
+            clearInterval(t);
+            send({ kind: "done", report: dupeReport });
+          }
+        }, 250);
+        return null;
+      }
+      case "replace_with_clones": {
+        const extras = a.extras as string[];
+        return { replaced: extras.map((p) => ({ path: p, bytes: 20 * MB })), failed: [], bytes: extras.length * 20 * MB };
+      }
       case "cleanup_history":
         return history;
       case "move_to_trash": {
@@ -127,10 +163,12 @@ export function installDevMock() {
             return { ...g, items: left, itemCount: left.length, bytes: left.reduce((t, i) => t + i.bytes, 0) };
           })
           .filter((g) => g.itemCount > 0);
-        const bytes = items.reduce((t, i) => t + i.bytes, 0);
+        const known = new Map(items.map((i) => [i.path, i.bytes]));
+        const moved = [...paths].map((p) => ({ path: p, bytes: known.get(p) ?? 50 * MB }));
+        const bytes = moved.reduce((t, m) => t + m.bytes, 0);
         const id = history.length + 1;
-        history = [{ id, createdAt: now, undoneAt: null, bytes, items: items.length, inTrash: items.length }, ...history];
-        return { cleanupId: id, bytes, moved: items.map((i) => ({ path: i.path, bytes: i.bytes })), failed: [] };
+        history = [{ id, createdAt: now, undoneAt: null, bytes, items: moved.length, inTrash: moved.length }, ...history];
+        return { cleanupId: id, bytes, moved, failed: [] };
       }
       case "undo_cleanup": {
         const h = history.find((x) => x.id === a.id)!;

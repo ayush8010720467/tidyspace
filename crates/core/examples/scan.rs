@@ -43,6 +43,26 @@ fn main() {
             println!("      {:>8.2} GB  {}", c.bytes as f64 / 1e9, c.path.replace(home.to_str().unwrap(), "~"));
         }
     }
+    for run in ["cold", "cached"] {
+        let t = Instant::now();
+        let progress = tidyspace_core::DupeProgress::default();
+        let r = idx
+            .find_duplicates(&home, tidyspace_core::current(), 1 << 20, &progress, &AtomicBool::new(false))
+            .unwrap()
+            .unwrap();
+        println!(
+            "duplicates ({run}): {} groups, {:.2} GB reclaimable, {} files compared, {:.2} GB read, in {:?}",
+            r.groups.len(), r.reclaimable as f64 / 1e9, r.files_compared, r.bytes_read as f64 / 1e9, t.elapsed()
+        );
+        if run == "cached" {
+            for g in r.groups.iter().take(5) {
+                println!("  {:>7.2} GB reclaimable, {} copies:", g.reclaimable as f64 / 1e9, g.files.len());
+                for f in &g.files {
+                    println!("      {} {}", if f.keep { "keep" } else { "    " }, f.path.replace(home.to_str().unwrap(), "~"));
+                }
+            }
+        }
+    }
     let t = Instant::now();
     let opened = tidyspace_core::current().last_opened(&opts.roots);
     println!("spotlight: {} opened items in {:?}", opened.len(), t.elapsed());
