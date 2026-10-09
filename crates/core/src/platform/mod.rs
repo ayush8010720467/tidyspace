@@ -87,6 +87,11 @@ pub trait PlatformApi: Send + Sync {
         None
     }
 
+    /// Battery, disk and display readings. Slow (~1 s): call off the UI thread.
+    fn hardware_report(&self) -> crate::hardware::HardwareReport {
+        crate::hardware::HardwareReport { battery: None, disk: None, displays: Vec::new() }
+    }
+
     /// Whether this app was granted Full Disk Access (unknown counts as granted).
     fn has_full_disk_access(&self) -> bool {
         true

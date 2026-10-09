@@ -6,6 +6,7 @@
 pub mod category;
 pub mod cleanup;
 pub mod dupes;
+pub mod hardware;
 pub mod index;
 pub mod memory;
 pub mod platform;

@@ -195,6 +195,15 @@ impl PlatformApi for MacOs {
         autoreleasepool(|_| NSWorkspace::sharedWorkspace().frontmostApplication().map(|a| a.processIdentifier()))
     }
 
+    fn hardware_report(&self) -> crate::hardware::HardwareReport {
+        let (battery, disk) = std::thread::scope(|s| {
+            let battery = s.spawn(hardware::battery);
+            let disk = s.spawn(hardware::disk);
+            (battery.join().ok().flatten(), disk.join().ok().flatten())
+        });
+        crate::hardware::HardwareReport { battery, disk, displays: hardware::displays() }
+    }
+
     fn has_full_disk_access(&self) -> bool {
         // The privacy database is readable only with Full Disk Access. Opening it reads
         // nothing; it's the standard probe.
@@ -465,6 +474,123 @@ fn parse_entry<'a>(r: &mut Reader<'a>) -> Option<DirEntry<'a>> {
     Some(DirEntry { name, kind, dev, ino, nlink, alloc, size, mtime, atime, mount_point })
 }
 
+mod hardware {
+    use crate::hardware::{parse_ioreg_battery, Battery, Disk, Display};
+    use std::process::Command;
+
+    fn run(cmd: &str, args: &[&str]) -> Option<Vec<u8>> {
+        let out = Command::new(cmd).args(args).output().ok()?;
+        out.status.success().then_some(out.stdout)
+    }
+
+    /// A plist on stdin as JSON (plutil reads XML and binary plists).
+    fn plist_json(plist: &[u8]) -> Option<serde_json::Value> {
+        use std::io::Write;
+        let mut child = Command::new("/usr/bin/plutil")
+            .args(["-convert", "json", "-o", "-", "-"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .ok()?;
+        child.stdin.take()?.write_all(plist).ok()?;
+        let out = child.wait_with_output().ok()?;
+        serde_json::from_slice(&out.stdout).ok()
+    }
+
+    pub fn battery() -> Option<Battery> {
+        let text = String::from_utf8(run("/usr/sbin/ioreg", &["-rn", "AppleSmartBattery"])?).ok()?;
+        let mut b = parse_ioreg_battery(&text)?;
+        // macOS's own verdict ("Normal", "Service Recommended"…).
+        b.condition = run("/usr/sbin/system_profiler", &["SPPowerDataType", "-json"])
+            .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o).ok())
+            .and_then(|v| {
+                v["SPPowerDataType"].as_array()?.iter().find_map(|x| {
+                    x["sppower_battery_health_info"]["sppower_battery_health"].as_str().map(String::from)
+                })
+            });
+        Some(b)
+    }
+
+    pub fn disk() -> Option<Disk> {
+        // The physical disk behind the startup volume's APFS container.
+        let root = plist_json(&run("/usr/sbin/diskutil", &["info", "-plist", "/"])?)?;
+        let store = root["APFSPhysicalStores"][0]["APFSPhysicalStore"].as_str().or(root["ParentWholeDisk"].as_str())?;
+        let part = plist_json(&run("/usr/sbin/diskutil", &["info", "-plist", store])?)?;
+        let whole = part["ParentWholeDisk"].as_str().unwrap_or(store).to_string();
+        let d = plist_json(&run("/usr/sbin/diskutil", &["info", "-plist", &whole])?)?;
+        Some(Disk {
+            model: d["MediaName"].as_str().unwrap_or("Startup disk").trim().to_string(),
+            solid_state: d["SolidState"].as_bool().unwrap_or(false),
+            smart_status: d["SMARTStatus"].as_str().unwrap_or("Not Supported").to_string(),
+        })
+    }
+
+    type ModeRef = *const std::ffi::c_void;
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGGetActiveDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32;
+        fn CGMainDisplayID() -> u32;
+        fn CGDisplayIsBuiltin(display: u32) -> u32;
+        fn CGDisplayCopyDisplayMode(display: u32) -> ModeRef;
+        fn CGDisplayCopyAllDisplayModes(display: u32, options: *const std::ffi::c_void) -> *const std::ffi::c_void;
+        fn CGDisplayModeGetRefreshRate(mode: ModeRef) -> f64;
+        fn CGDisplayModeGetPixelWidth(mode: ModeRef) -> usize;
+        fn CGDisplayModeGetPixelHeight(mode: ModeRef) -> usize;
+        fn CGDisplayModeRelease(mode: ModeRef);
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFArrayGetCount(array: *const std::ffi::c_void) -> isize;
+        fn CFArrayGetValueAtIndex(array: *const std::ffi::c_void, idx: isize) -> ModeRef;
+        fn CFRelease(cf: *const std::ffi::c_void);
+    }
+
+    pub fn displays() -> Vec<Display> {
+        let mut ids = [0u32; 16];
+        let mut count = 0u32;
+        // SAFETY: ids holds 16 entries; CoreGraphics writes at most that many.
+        if unsafe { CGGetActiveDisplayList(16, ids.as_mut_ptr(), &mut count) } != 0 {
+            return Vec::new();
+        }
+        let main = unsafe { CGMainDisplayID() };
+        ids[..count as usize]
+            .iter()
+            .filter_map(|&id| unsafe {
+                let mode = CGDisplayCopyDisplayMode(id);
+                if mode.is_null() {
+                    return None;
+                }
+                // Built-in LCDs report 0 Hz: they run at a fixed 60.
+                let hz = |m: ModeRef| match CGDisplayModeGetRefreshRate(m) {
+                    r if r > 0.0 => r as f32,
+                    _ => 60.0,
+                };
+                let refresh = hz(mode);
+                let (w, h) = (CGDisplayModeGetPixelWidth(mode) as u32, CGDisplayModeGetPixelHeight(mode) as u32);
+                CGDisplayModeRelease(mode);
+                let mut max = refresh;
+                let all = CGDisplayCopyAllDisplayModes(id, std::ptr::null());
+                if !all.is_null() {
+                    for i in 0..CFArrayGetCount(all) {
+                        max = max.max(hz(CFArrayGetValueAtIndex(all, i)));
+                    }
+                    CFRelease(all);
+                }
+                Some(Display {
+                    id,
+                    built_in: CGDisplayIsBuiltin(id) != 0,
+                    main: id == main,
+                    width_px: w,
+                    height_px: h,
+                    refresh_hz: refresh,
+                    max_refresh_hz: max,
+                })
+            })
+            .collect()
+    }
+}
+
 /// Spotlight's `kMDItemLastUsedDate`, which LaunchServices sets whenever the user
 /// opens a file or launches an app. One synchronous metadata query covers all roots.
 mod spotlight {
@@ -699,6 +825,19 @@ mod tests {
         assert!(MacOs.list_processes().iter().any(|p| p.pid == me.pid));
         // launchd belongs to root: either hidden from us, or visible as root's.
         assert!(MacOs.process_info(1).is_none_or(|p| p.uid == 0));
+    }
+
+    #[test]
+    fn hardware_report_reads_this_mac() {
+        let r = MacOs.hardware_report();
+        assert!(!r.displays.is_empty(), "{r:?}");
+        let d = &r.displays[0];
+        assert!(d.width_px > 0 && d.refresh_hz >= 24.0 && d.max_refresh_hz >= d.refresh_hz, "{d:?}");
+        let disk = r.disk.expect("startup disk");
+        assert!(["Verified", "Failing", "Not Supported", "Not supported"].contains(&disk.smart_status.as_str()), "{disk:?}");
+        if let Some(b) = r.battery {
+            assert!(b.design_capacity_mah > 0 && b.health_percent > 0.0, "{b:?}");
+        }
     }
 
     #[test]

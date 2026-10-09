@@ -176,6 +176,12 @@ export function installDevMock() {
         return false;
       case "take_pending_scan":
         return false;
+      case "hardware_report":
+        return {
+          battery: { cycleCount: 886, designCycles: 1000, maxCapacityMah: 5192, designCapacityMah: 7336, healthPercent: 70.8, condition: "Check Battery", chargePercent: 76, temperatureC: 31.1, isCharging: false, onPower: false, adapterWatts: null, permanentFailure: false },
+          disk: { model: "APPLE SSD AP0256M", solidState: true, smartStatus: "Verified" },
+          displays: [{ id: 1, builtIn: true, main: true, widthPx: 3360, heightPx: 2100, refreshHz: 60, maxRefreshHz: 60 }],
+        };
       case "suggestions":
         return suggested;
       case "find_duplicates": {

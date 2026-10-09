@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Shown by macOS the first time the Hardware check uses these. Merged into the bundle by Tauri. -->
+  <key>NSCameraUsageDescription</key>
+  <string>TidySpace shows your camera's live picture during the hardware check. Nothing is recorded or saved.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>TidySpace checks that your microphone picks up sound during the hardware check. Test recordings stay in memory and are discarded.</string>
+</dict>
+</plist>

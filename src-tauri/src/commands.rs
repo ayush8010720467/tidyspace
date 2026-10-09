@@ -45,24 +45,24 @@ pub fn volume_info() -> Result<VolumeInfo, String> {
     tidyspace_core::current().volume_info(&scanner::home_dir()).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn latest_scan(state: State<AppState>) -> Result<Option<ScanSummary>, String> {
     state.reader.lock().unwrap().latest_summary().map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn dir_children(state: State<AppState>, dir: Option<i64>) -> Result<DirListing, String> {
     state.reader.lock().unwrap().children(dir, LISTING_LIMIT).map_err(err)
 }
 
 /// Known caches and leftovers found by the last scan, grouped by rule.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn cleanup_candidates(state: State<AppState>) -> Result<Vec<CandidateGroup>, String> {
     state.reader.lock().unwrap().cleanup_candidates(&state.rules, &scanner::home_dir()).map_err(err)
 }
 
 /// Everything worth considering removing. `stale_days` is the "not used in" threshold.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn suggestions(state: State<AppState>, stale_days: Option<i64>) -> Result<Vec<CandidateGroup>, String> {
     let opts = SuggestOptions { stale_days: stale_days.unwrap_or(180).clamp(30, 3650), ..Default::default() };
     state
@@ -75,7 +75,7 @@ pub fn suggestions(state: State<AppState>, stale_days: Option<i64>) -> Result<Ve
 
 /// Moves items to the Trash. Every path is re-checked against the safety rules and
 /// must exist in the last scan, whatever the UI sent.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn move_to_trash(state: State<AppState>, paths: Vec<String>) -> Result<CleanupReport, String> {
     if state.scan_cancel.lock().unwrap().is_some() {
         return Err("Wait for the scan to finish before cleaning up".into());
@@ -83,12 +83,12 @@ pub fn move_to_trash(state: State<AppState>, paths: Vec<String>) -> Result<Clean
     state.reader.lock().unwrap().move_to_trash(&paths, &scanner::home_dir(), tidyspace_core::current()).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn cleanup_history(state: State<AppState>) -> Result<Vec<CleanupEntry>, String> {
     state.reader.lock().unwrap().cleanup_history(20).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn undo_cleanup(state: State<AppState>, id: i64) -> Result<UndoReport, String> {
     state.reader.lock().unwrap().undo_cleanup(id).map_err(err)
 }
@@ -163,7 +163,7 @@ pub fn cancel_duplicates(state: State<AppState>) {
 }
 
 /// Turns each extra into an APFS clone of `keep`: frees the space, keeps every path.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn replace_with_clones(state: State<AppState>, keep: String, extras: Vec<String>) -> Result<CloneReport, String> {
     state
         .reader
@@ -174,7 +174,7 @@ pub fn replace_with_clones(state: State<AppState>, keep: String, extras: Vec<Str
 }
 
 /// Memory pressure plus the user's apps ranked by real memory use.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn memory_snapshot(state: State<AppState>) -> Result<MemorySnapshot, String> {
     state
         .sampler
@@ -190,10 +190,25 @@ pub fn quit_app(pids: Vec<(i32, i64)>, force: bool) -> QuitResult {
     tidyspace_core::memory::quit(tidyspace_core::current(), std::process::id() as i32, &pids, force)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn launch_items() -> Vec<LaunchItem> {
     let running = tidyspace_core::current().running_executables();
     tidyspace_core::startup::launch_items(&scanner::home_dir(), &running)
+}
+
+/// System Settings → Privacy & Security → Camera / Microphone.
+#[tauri::command]
+pub fn open_privacy_settings(pane: String) -> Result<(), String> {
+    let anchor = match pane.as_str() {
+        "camera" => "Privacy_Camera",
+        "microphone" => "Privacy_Microphone",
+        _ => return Err("Unknown settings pane".into()),
+    };
+    std::process::Command::new("/usr/bin/open")
+        .arg(format!("x-apple.systempreferences:com.apple.preference.security?{anchor}"))
+        .spawn()
+        .map_err(err)?;
+    Ok(())
 }
 
 /// System Settings → General → Login Items.
@@ -217,6 +232,12 @@ pub fn set_settings(app: AppHandle, state: State<AppState>, settings: Settings) 
     state.reader.lock().unwrap().save_settings(&s).map_err(err)?;
     crate::shell::refresh_tray(&app);
     Ok(())
+}
+
+/// Battery, startup disk and display readings (takes about half a second).
+#[tauri::command(async)]
+pub fn hardware_report() -> tidyspace_core::hardware::HardwareReport {
+    tidyspace_core::current().hardware_report()
 }
 
 #[tauri::command]

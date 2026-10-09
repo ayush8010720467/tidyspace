@@ -212,6 +212,43 @@ export interface Settings {
   onboarded: boolean;
 }
 
+export interface Battery {
+  cycleCount: number;
+  designCycles: number | null;
+  maxCapacityMah: number;
+  designCapacityMah: number;
+  healthPercent: number;
+  condition: string | null;
+  chargePercent: number | null;
+  temperatureC: number | null;
+  isCharging: boolean;
+  onPower: boolean;
+  adapterWatts: number | null;
+  permanentFailure: boolean;
+}
+
+export interface Disk {
+  model: string;
+  solidState: boolean;
+  smartStatus: string;
+}
+
+export interface Display {
+  id: number;
+  builtIn: boolean;
+  main: boolean;
+  widthPx: number;
+  heightPx: number;
+  refreshHz: number;
+  maxRefreshHz: number;
+}
+
+export interface HardwareReport {
+  battery: Battery | null;
+  disk: Disk | null;
+  displays: Display[];
+}
+
 export type ScanEvent =
   | { kind: "progress"; files: number; dirs: number; bytes: number; current: string }
   | { kind: "done"; summary: ScanSummary | null }
@@ -239,6 +276,8 @@ export const getSettings = () => invoke<Settings>("get_settings");
 export const setSettings = (settings: Settings) => invoke<void>("set_settings", { settings });
 export const fullDiskAccess = () => invoke<boolean>("full_disk_access");
 export const takePendingScan = () => invoke<boolean>("take_pending_scan");
+export const hardwareReport = () => invoke<HardwareReport>("hardware_report");
+export const openPrivacySettings = (pane: "camera" | "microphone") => invoke<void>("open_privacy_settings", { pane });
 export const cancelDuplicates = () => invoke<void>("cancel_duplicates");
 export const replaceWithClones = (keep: string, extras: string[]) =>
   invoke<CloneReport>("replace_with_clones", { keep, extras });

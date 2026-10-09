@@ -68,6 +68,8 @@ pub fn run() {
             commands::set_settings,
             commands::full_disk_access,
             commands::take_pending_scan,
+            commands::hardware_report,
+            commands::open_privacy_settings,
         ])
         .build(tauri::generate_context!())
         .expect("error while building TidySpace");
