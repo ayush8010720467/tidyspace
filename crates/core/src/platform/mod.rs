@@ -1,6 +1,6 @@
 use serde::Serialize;
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -21,6 +21,12 @@ pub struct VolumeInfo {
 /// OS-specific operations. One implementation per platform.
 pub trait PlatformApi: Send + Sync {
     fn volume_info(&self, path: &Path) -> crate::Result<VolumeInfo>;
+
+    /// Items under `roots` the user explicitly opened (double-click, Open With…), with
+    /// when they last did, in seconds since the epoch. Best effort: empty when unknown.
+    fn last_opened(&self, _roots: &[PathBuf]) -> Vec<(PathBuf, i64)> {
+        Vec::new()
+    }
 }
 
 /// The implementation for the platform we were compiled for.

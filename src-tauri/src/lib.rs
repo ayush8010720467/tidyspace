@@ -12,13 +12,19 @@ pub fn run() {
             std::fs::create_dir_all(&dir)?;
             let db_path = dir.join("index.db");
             let reader = tidyspace_core::Index::open(&db_path)?;
-            app.manage(AppState { db_path, reader: Mutex::new(reader), scan_cancel: Mutex::new(None) });
+            app.manage(AppState {
+                db_path,
+                reader: Mutex::new(reader),
+                scan_cancel: Mutex::new(None),
+                rules: tidyspace_core::rules::builtin(),
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             commands::volume_info,
             commands::latest_scan,
             commands::dir_children,
+            commands::cleanup_candidates,
             commands::start_scan,
             commands::cancel_scan,
             commands::reveal_in_finder,

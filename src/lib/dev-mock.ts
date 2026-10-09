@@ -2,7 +2,7 @@
 // (`pnpm dev`, then open http://localhost:1420). Never bundled into the app: it's only
 // imported when `import.meta.env.DEV` and the page isn't running inside Tauri.
 import { mockIPC } from "@tauri-apps/api/mocks";
-import type { Category, DirListing, ScanEvent, ScanSummary, TreeNode } from "./api";
+import type { CandidateGroup, Category, DirListing, Risk, ScanEvent, ScanSummary, TreeNode } from "./api";
 
 const GB = 1e9;
 const now = Math.floor(Date.now() / 1000);
@@ -10,14 +10,14 @@ const day = 86400;
 
 const categories: [Category, number, number][] = [
   ["apps", 18.7, 120_000],
-  ["documents", 15.5, 84_000],
-  ["downloads", 14.6, 2_100],
+  ["appData", 22.4, 180_000],
+  ["documents", 14.0, 80_000],
+  ["downloads", 12.8, 2_100],
   ["media", 0.03, 140],
-  ["developer", 33.3, 1_310_000],
-  ["caches", 11.7, 260_000],
-  ["mailBackups", 0, 0],
+  ["developer", 57.1, 1_400_000],
+  ["caches", 21.8, 200_000],
   ["trash", 0, 0],
-  ["other", 53.0, 216_000],
+  ["other", 2.4, 20_000],
 ];
 
 const summary: ScanSummary = {
@@ -70,6 +70,29 @@ const listings: Record<string, DirListing> = {
   },
 };
 
+const group = (id: string, name: string, risk: Risk, why: string, gb: number, paths: string[]): CandidateGroup => ({
+  rule: { id, name, risk, why },
+  bytes: gb * GB,
+  itemCount: paths.length,
+  items: paths.map((path, i) => ({
+    dirId: 1000 + i,
+    path,
+    bytes: (gb * GB) / (i + 1.5),
+    files: 1000,
+    lastUsed: now - (i + 1) * 40 * day,
+  })),
+});
+
+const candidates: CandidateGroup[] = [
+  group("node-modules", "Project dependencies (node_modules)", "review", "Installed JavaScript packages. Reinstall with npm/yarn/pnpm install.", 14.75, ["/Users/you/Projects/site/node_modules", "/Users/you/Projects/old-app/node_modules"]),
+  group("user-caches", "App caches", "safe", "Temporary data apps rebuild automatically. Apps may be a little slower the first time.", 6.45, ["/Users/you/Library/Caches/Google", "/Users/you/Library/Caches/com.spotify.client"]),
+  group("android-emulators", "Android emulators", "review", "Android virtual devices and their data. Android Studio can recreate them.", 5.31, ["/Users/you/.android/avd/Medium_Phone.avd"]),
+  group("npm-cache", "npm cache", "safe", "Downloaded packages. npm fetches them again when needed.", 3.92, ["/Users/you/.npm/_cacache"]),
+  group("ios-backups", "iPhone & iPad backups", "careful", "Local device backups. Make sure you have a newer backup before removing.", 2.1, ["/Users/you/Library/Application Support/MobileSync/Backup/00008030-001A"]),
+  group("app-web-caches", "App web caches", "safe", "Browser-engine caches inside apps like Slack, Discord, Notion and VS Code. Rebuilt automatically.", 1.83, ["/Users/you/Library/Application Support/Slack/Cache"]),
+  group("user-logs", "Logs", "safe", "Diagnostic logs from apps.", 0.05, ["/Users/you/Library/Logs/DiagnosticReports"]),
+];
+
 export function installDevMock() {
   mockIPC((cmd, args) => {
     const a = (args ?? {}) as Record<string, unknown>;
@@ -78,6 +101,8 @@ export function installDevMock() {
         return { total: 250.7 * GB, used: 218.3 * GB, available: 30.2 * GB, purgeable: 2.2 * GB };
       case "latest_scan":
         return summary;
+      case "cleanup_candidates":
+        return candidates;
       case "dir_children":
         return listings[String(a.dir)] ?? { ...listings[13], path: [], children: listings[13].children.slice(0, 3) };
       case "start_scan": {

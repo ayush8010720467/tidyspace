@@ -44,6 +44,10 @@
     --accent-ink: #ffffff;
     --critical: #d03b3b;
     --warning: #fab219;
+    /* Status palette: fixed, never themed, always paired with an icon + label. */
+    --status-good: #0ca30c;
+    --status-warning: #fab219;
+    --status-serious: #ec835a;
 
     /* Validated categorical palette, fixed order (see lib/categories.ts). */
     --series-1: #2a78d6;

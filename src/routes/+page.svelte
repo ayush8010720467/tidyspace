@@ -5,6 +5,7 @@
   import { scan } from "$lib/scan.svelte";
   import CapacityBar from "$lib/components/CapacityBar.svelte";
   import CategoryBars from "$lib/components/CategoryBars.svelte";
+  import CleanupCard from "$lib/components/CleanupCard.svelte";
   import ScanButton from "$lib/components/ScanButton.svelte";
   import ScanProgress from "$lib/components/ScanProgress.svelte";
   import StatTile from "$lib/components/StatTile.svelte";
@@ -86,6 +87,8 @@
         <button onclick={() => openFullDiskAccess()}>Open Settings</button>
       </div>
     {/if}
+
+    <CleanupCard />
 
     <section class="card">
       <h2>By category</h2>

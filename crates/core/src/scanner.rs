@@ -5,9 +5,10 @@
 //! when a directory is discovered, so a child's id is always greater than its
 //! parent's; [`crate::index`] relies on that to aggregate sizes in one reverse pass.
 
-use crate::category::{Category, Classifier};
+use crate::category::{Category, Classifier, PROJECT_MARKERS};
 use crate::platform::{self, EntryKind};
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -42,6 +43,10 @@ pub struct DirRecord {
     pub own_bytes: u64,
     pub own_files: u64,
     pub mtime: i64,
+    /// Latest access time of the files directly in this directory (0 if none).
+    pub own_accessed: i64,
+    /// Latest modification time of the files directly in this directory (0 if none).
+    pub own_modified: i64,
 }
 
 pub struct FileRecord {
@@ -122,7 +127,7 @@ impl<'a> Walker<'a> {
         name: String,
         id: u32,
         parent: Option<u32>,
-        category: Category,
+        mut category: Category,
         dev: u64,
         mtime: i64,
         sink: SyncSender<Record>,
@@ -132,42 +137,60 @@ impl<'a> Walker<'a> {
         }
         let mut own_bytes = 0u64;
         let mut own_files = 0u64;
+        let mut own_accessed = 0i64;
+        let mut own_modified = 0i64;
+        let mut is_project = false;
+        // Subdirectories are walked after the listing, once we know whether this
+        // folder is a project root (which changes how its children are classified).
+        let mut subdirs: Vec<(OsString, i64)> = Vec::new();
 
-        let listed = platform::read_dir(&path, &mut |e| match e.kind {
-            // Stay on this volume: skip mounted disks and network shares.
-            EntryKind::Dir if e.dev == dev && !e.mount_point => {
-                let child_path = path.join(e.name);
-                let child_cat = self.classifier.classify(&child_path, e.name, category);
-                let child_id = self.next_id.fetch_add(1, Relaxed);
-                let child_name = e.name.to_string_lossy().into_owned();
-                let (child_mtime, sink) = (e.mtime, sink.clone());
-                scope.spawn(move |s| {
-                    self.walk_dir(s, child_path, child_name, child_id, Some(id), child_cat, dev, child_mtime, sink)
-                });
+        let listed = platform::read_dir(&path, &mut |e| {
+            if !is_project && e.name.to_str().is_some_and(|n| PROJECT_MARKERS.contains(&n)) {
+                is_project = true;
             }
-            EntryKind::File => {
-                if e.nlink > 1 && !self.seen_links.lock().unwrap().insert((e.dev, e.ino)) {
-                    return;
+            match e.kind {
+                // Stay on this volume: skip mounted disks and network shares.
+                EntryKind::Dir if e.dev == dev && !e.mount_point => subdirs.push((e.name.to_owned(), e.mtime)),
+                EntryKind::File => {
+                    if e.nlink > 1 && !self.seen_links.lock().unwrap().insert((e.dev, e.ino)) {
+                        return;
+                    }
+                    // Allocated size: iCloud placeholders and sparse files report what they really use.
+                    own_bytes += e.alloc;
+                    own_files += 1;
+                    own_accessed = own_accessed.max(e.atime);
+                    own_modified = own_modified.max(e.mtime);
+                    if e.alloc >= self.file_record_min {
+                        let _ = sink.send(Record::File(FileRecord {
+                            dir: id,
+                            name: e.name.to_string_lossy().into_owned(),
+                            bytes: e.alloc,
+                            logical: e.size,
+                            mtime: e.mtime,
+                            atime: e.atime,
+                        }));
+                    }
                 }
-                // Allocated size: iCloud placeholders and sparse files report what they really use.
-                own_bytes += e.alloc;
-                own_files += 1;
-                if e.alloc >= self.file_record_min {
-                    let _ = sink.send(Record::File(FileRecord {
-                        dir: id,
-                        name: e.name.to_string_lossy().into_owned(),
-                        bytes: e.alloc,
-                        logical: e.size,
-                        mtime: e.mtime,
-                        atime: e.atime,
-                    }));
-                }
+                _ => {}
             }
-            _ => {}
         });
         if listed.is_err() {
             self.progress.denied.fetch_add(1, Relaxed);
             let _ = sink.send(Record::Denied(path.clone()));
+        }
+        if is_project {
+            category = self.classifier.project_root(category);
+        }
+
+        for (child_name, child_mtime) in subdirs {
+            let child_path = path.join(&child_name);
+            let child_cat = self.classifier.classify(&child_path, &child_name, category);
+            let child_id = self.next_id.fetch_add(1, Relaxed);
+            let child_name = child_name.to_string_lossy().into_owned();
+            let sink = sink.clone();
+            scope.spawn(move |s| {
+                self.walk_dir(s, child_path, child_name, child_id, Some(id), child_cat, dev, child_mtime, sink)
+            });
         }
 
         self.progress.files.fetch_add(own_files, Relaxed);
@@ -176,7 +199,17 @@ impl<'a> Walker<'a> {
         if let Ok(mut current) = self.progress.current.try_lock() {
             *current = path;
         }
-        let _ = sink.send(Record::Dir(DirRecord { id, parent, name, category, own_bytes, own_files, mtime }));
+        let _ = sink.send(Record::Dir(DirRecord {
+            id,
+            parent,
+            name,
+            category,
+            own_bytes,
+            own_files,
+            mtime,
+            own_accessed,
+            own_modified,
+        }));
     }
 }
 

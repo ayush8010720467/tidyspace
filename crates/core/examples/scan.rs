@@ -27,6 +27,16 @@ fn main() {
             v.total as f64 / 1e9, v.used as f64 / 1e9, v.available as f64 / 1e9, v.purgeable as f64 / 1e9);
     }
     let t = Instant::now();
+    let groups = idx.cleanup_candidates(&tidyspace_core::rules::builtin(), &home).unwrap();
+    println!("cleanup candidates in {:?}:", t.elapsed());
+    for g in &groups {
+        println!("  {:>8.2} GB  {:?}  {} ({} items)", g.bytes as f64 / 1e9, g.rule.risk, g.rule.name, g.item_count);
+    }
+    let t = Instant::now();
+    let opened = tidyspace_core::current().last_opened(&opts.roots);
+    println!("spotlight: {} opened items in {:?}", opened.len(), t.elapsed());
+
+    let t = Instant::now();
     let top = idx.children(None, 60).unwrap();
     let first = idx.children(top.children[0].id, 60).unwrap();
     println!("listing: {} children in {:?}", first.children.len(), t.elapsed());

@@ -2,11 +2,15 @@ use super::{DirEntry, EntryKind, PlatformApi, VolumeInfo};
 use crate::{Error, Result};
 use std::ffi::{CString, OsStr};
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(super) struct MacOs;
 
 impl PlatformApi for MacOs {
+    fn last_opened(&self, roots: &[PathBuf]) -> Vec<(PathBuf, i64)> {
+        spotlight::last_used(roots)
+    }
+
     fn volume_info(&self, path: &Path) -> Result<VolumeInfo> {
         let io_err = |source| Error::Io {
             path: path.display().to_string(),
@@ -195,6 +199,117 @@ fn parse_entry<'a>(r: &mut Reader<'a>) -> Option<DirEntry<'a>> {
     Some(DirEntry { name, kind, dev, ino, nlink, alloc, size, mtime, atime, mount_point })
 }
 
+/// Spotlight's `kMDItemLastUsedDate`, which LaunchServices sets whenever the user
+/// opens a file or launches an app. One synchronous metadata query covers all roots.
+mod spotlight {
+    use std::ffi::{c_char, c_void, CStr, CString};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::PathBuf;
+
+    type CFTypeRef = *const c_void;
+    type CFIndex = isize;
+    /// Seconds between 1970-01-01 and Core Foundation's 2001-01-01 epoch.
+    const CF_EPOCH_OFFSET: f64 = 978_307_200.0;
+    const UTF8: u32 = 0x0800_0100;
+    const MD_QUERY_SYNCHRONOUS: u32 = 1;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        static kCFTypeArrayCallBacks: c_void;
+        fn CFStringCreateWithCString(alloc: CFTypeRef, s: *const c_char, encoding: u32) -> CFTypeRef;
+        fn CFStringGetCString(s: CFTypeRef, buf: *mut c_char, len: CFIndex, encoding: u32) -> bool;
+        fn CFArrayCreate(alloc: CFTypeRef, values: *const CFTypeRef, n: CFIndex, cb: *const c_void) -> CFTypeRef;
+        fn CFDateGetAbsoluteTime(date: CFTypeRef) -> f64;
+        fn CFGetTypeID(cf: CFTypeRef) -> usize;
+        fn CFDateGetTypeID() -> usize;
+        fn CFStringGetTypeID() -> usize;
+        fn CFRelease(cf: CFTypeRef);
+    }
+
+    #[link(name = "CoreServices", kind = "framework")]
+    extern "C" {
+        fn MDQueryCreate(alloc: CFTypeRef, query: CFTypeRef, value_list: CFTypeRef, sort: CFTypeRef) -> CFTypeRef;
+        fn MDQuerySetSearchScope(query: CFTypeRef, scope: CFTypeRef, options: u32);
+        fn MDQueryExecute(query: CFTypeRef, options: u32) -> bool;
+        fn MDQueryGetResultCount(query: CFTypeRef) -> CFIndex;
+        fn MDQueryGetAttributeValueOfResultAtIndex(query: CFTypeRef, name: CFTypeRef, idx: CFIndex) -> CFTypeRef;
+        fn MDQueryGetResultAtIndex(query: CFTypeRef, idx: CFIndex) -> CFTypeRef;
+        fn MDItemCopyAttribute(item: CFTypeRef, name: CFTypeRef) -> CFTypeRef;
+    }
+
+    /// Owned CF object, released on drop.
+    struct Cf(CFTypeRef);
+    impl Drop for Cf {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { CFRelease(self.0) }
+            }
+        }
+    }
+
+    fn cf_string(s: &[u8]) -> Option<Cf> {
+        let c = CString::new(s).ok()?;
+        let r = unsafe { CFStringCreateWithCString(std::ptr::null(), c.as_ptr(), UTF8) };
+        (!r.is_null()).then_some(Cf(r))
+    }
+
+    fn cf_array(items: &[&Cf]) -> Cf {
+        let ptrs: Vec<CFTypeRef> = items.iter().map(|c| c.0).collect();
+        Cf(unsafe { CFArrayCreate(std::ptr::null(), ptrs.as_ptr(), ptrs.len() as CFIndex, &kCFTypeArrayCallBacks) })
+    }
+
+    fn string_value(v: CFTypeRef) -> Option<String> {
+        if v.is_null() || unsafe { CFGetTypeID(v) != CFStringGetTypeID() } {
+            return None;
+        }
+        let mut buf = vec![0 as c_char; 4096];
+        unsafe { CFStringGetCString(v, buf.as_mut_ptr(), buf.len() as CFIndex, UTF8) }
+            .then(|| unsafe { CStr::from_ptr(buf.as_ptr()) }.to_string_lossy().into_owned())
+    }
+
+    pub(super) fn last_used(roots: &[PathBuf]) -> Vec<(PathBuf, i64)> {
+        let (Some(query_str), Some(path_key), Some(date_key)) =
+            (cf_string(b"kMDItemLastUsedDate == *"), cf_string(b"kMDItemPath"), cf_string(b"kMDItemLastUsedDate"))
+        else {
+            return Vec::new();
+        };
+        let scope_items: Vec<Cf> = roots.iter().filter_map(|r| cf_string(r.as_os_str().as_bytes())).collect();
+        let scope = cf_array(&scope_items.iter().collect::<Vec<_>>());
+        // kMDItemPath can't be prefetched through the value list (it always comes back
+        // NULL), so only the date is; the path is copied from each result item.
+        let value_list = cf_array(&[&date_key]);
+
+        let query = Cf(unsafe { MDQueryCreate(std::ptr::null(), query_str.0, value_list.0, std::ptr::null()) });
+        if query.0.is_null() {
+            return Vec::new();
+        }
+        unsafe { MDQuerySetSearchScope(query.0, scope.0, 0) };
+        if !unsafe { MDQueryExecute(query.0, MD_QUERY_SYNCHRONOUS) } {
+            return Vec::new();
+        }
+
+        let count = unsafe { MDQueryGetResultCount(query.0) };
+        let mut out = Vec::with_capacity(count.max(0) as usize);
+        for i in 0..count {
+            // "Get" rule: the date and item are owned by the query, so not released here.
+            let date = unsafe { MDQueryGetAttributeValueOfResultAtIndex(query.0, date_key.0, i) };
+            if date.is_null() || unsafe { CFGetTypeID(date) != CFDateGetTypeID() } {
+                continue;
+            }
+            let item = unsafe { MDQueryGetResultAtIndex(query.0, i) };
+            if item.is_null() {
+                continue;
+            }
+            let path = Cf(unsafe { MDItemCopyAttribute(item, path_key.0) });
+            if let Some(path) = string_value(path.0) {
+                let secs = unsafe { CFDateGetAbsoluteTime(date) } + CF_EPOCH_OFFSET;
+                out.push((PathBuf::from(path), secs as i64));
+            }
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,6 +350,24 @@ mod tests {
                 }
             }
             assert_eq!(bulk.len(), std.len(), "{dir:?} entry count");
+        }
+    }
+
+    #[test]
+    fn spotlight_query_runs() {
+        // Content depends on the machine; this checks the FFI round-trip doesn't crash
+        // and returns sane dates for anything it finds.
+        let found = MacOs.last_opened(&[PathBuf::from("/Applications")]);
+        // Every Mac has launched at least one app from /Applications (Spotlight is
+        // rarely fully disabled; if it is, this machine can't exercise the query).
+        if std::process::Command::new("mdutil").args(["-s", "/"]).output().is_ok_and(|o| {
+            String::from_utf8_lossy(&o.stdout).contains("Indexing enabled")
+        }) {
+            assert!(!found.is_empty(), "Spotlight is on but returned no last-used items");
+        }
+        for (path, when) in &found {
+            assert!(path.starts_with("/Applications"), "{path:?}");
+            assert!(*when > 946_684_800, "{path:?} at {when}"); // after 2000-01-01
         }
     }
 

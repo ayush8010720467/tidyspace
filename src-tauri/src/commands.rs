@@ -7,7 +7,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
-use tidyspace_core::{scanner, Classifier, DirListing, Index, Progress, ScanOptions, ScanSummary, VolumeInfo};
+use tidyspace_core::rules::Rule;
+use tidyspace_core::{
+    scanner, CandidateGroup, Classifier, DirListing, Index, Progress, ScanOptions, ScanSummary, VolumeInfo,
+};
 
 /// Files at least this large are listed individually in the explorer.
 const FILE_RECORD_MIN: u64 = 1 << 20;
@@ -20,6 +23,7 @@ pub struct AppState {
     pub reader: Mutex<Index>,
     /// Set while a scan is running; storing `true` cancels it.
     pub scan_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    pub rules: Vec<Rule>,
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -40,6 +44,12 @@ pub fn latest_scan(state: State<AppState>) -> Result<Option<ScanSummary>, String
 #[tauri::command]
 pub fn dir_children(state: State<AppState>, dir: Option<i64>) -> Result<DirListing, String> {
     state.reader.lock().unwrap().children(dir, LISTING_LIMIT).map_err(err)
+}
+
+/// Known caches and leftovers found by the last scan, grouped by rule.
+#[tauri::command]
+pub fn cleanup_candidates(state: State<AppState>) -> Result<Vec<CandidateGroup>, String> {
+    state.reader.lock().unwrap().cleanup_candidates(&state.rules, &scanner::home_dir()).map_err(err)
 }
 
 #[derive(Clone, Serialize)]

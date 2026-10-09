@@ -3,7 +3,8 @@
 Free up disk space and memory on your Mac. Tauri 2 + Rust core + Svelte 5.
 
 ```
-crates/core/   platform-agnostic engine (scanner, rules, memory); macOS calls behind `PlatformApi`
+crates/core/   platform-agnostic engine (scanner, index, rules); macOS calls behind `PlatformApi`
+crates/core/rules/cleanup.json   known caches & leftovers with a risk level (data, not code)
 src-tauri/     Tauri shell: window, tray, the command surface the UI calls
 src/           Svelte 5 UI
 scripts/       measure.sh: checks a release build against the footprint budget

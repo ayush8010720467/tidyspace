@@ -7,12 +7,12 @@ import type { Category } from "./api";
  */
 export const CATEGORIES: { key: Category; label: string; color: string }[] = [
   { key: "apps", label: "Apps", color: "var(--series-1)" },
-  { key: "documents", label: "Documents & Desktop", color: "var(--series-2)" },
-  { key: "downloads", label: "Downloads", color: "var(--series-3)" },
-  { key: "media", label: "Photos, Music & Movies", color: "var(--series-4)" },
-  { key: "developer", label: "Developer", color: "var(--series-5)" },
-  { key: "caches", label: "Caches & logs", color: "var(--series-6)" },
-  { key: "mailBackups", label: "Mail, Messages & backups", color: "var(--series-7)" },
+  { key: "appData", label: "App data, Mail & backups", color: "var(--series-2)" },
+  { key: "documents", label: "Documents & Desktop", color: "var(--series-3)" },
+  { key: "downloads", label: "Downloads", color: "var(--series-4)" },
+  { key: "media", label: "Photos, Music & Movies", color: "var(--series-5)" },
+  { key: "developer", label: "Developer & projects", color: "var(--series-6)" },
+  { key: "caches", label: "Caches & logs", color: "var(--series-7)" },
   { key: "trash", label: "Trash", color: "var(--series-8)" },
   { key: "other", label: "Other files", color: "var(--neutral-other)" },
 ];

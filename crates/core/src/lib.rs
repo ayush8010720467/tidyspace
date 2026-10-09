@@ -6,10 +6,11 @@
 pub mod category;
 pub mod index;
 pub mod platform;
+pub mod rules;
 pub mod scanner;
 
 pub use category::{Category, Classifier};
-pub use index::{DirListing, Index, Node, NodeKind, ScanSummary};
+pub use index::{Candidate, CandidateGroup, DirListing, Index, Node, NodeKind, ScanSummary};
 pub use platform::{current, PlatformApi, VolumeInfo};
 pub use scanner::{Progress, ScanOptions};
 

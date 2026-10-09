@@ -9,12 +9,12 @@ export interface VolumeInfo {
 
 export type Category =
   | "apps"
+  | "appData"
   | "documents"
   | "downloads"
   | "media"
   | "developer"
   | "caches"
-  | "mailBackups"
   | "trash"
   | "other";
 
@@ -59,6 +59,30 @@ export interface DirListing {
   children: TreeNode[];
 }
 
+export type Risk = "safe" | "review" | "careful";
+
+export interface CleanupRule {
+  id: string;
+  name: string;
+  why: string;
+  risk: Risk;
+}
+
+export interface Candidate {
+  dirId: number;
+  path: string;
+  bytes: number;
+  files: number;
+  lastUsed: number;
+}
+
+export interface CandidateGroup {
+  rule: CleanupRule;
+  bytes: number;
+  items: Candidate[];
+  itemCount: number;
+}
+
 export type ScanEvent =
   | { kind: "progress"; files: number; dirs: number; bytes: number; current: string }
   | { kind: "done"; summary: ScanSummary | null }
@@ -68,6 +92,7 @@ export type ScanEvent =
 export const volumeInfo = () => invoke<VolumeInfo>("volume_info");
 export const latestScan = () => invoke<ScanSummary | null>("latest_scan");
 export const dirChildren = (dir: number | null) => invoke<DirListing>("dir_children", { dir });
+export const cleanupCandidates = () => invoke<CandidateGroup[]>("cleanup_candidates");
 export const cancelScan = () => invoke<void>("cancel_scan");
 export const revealInFinder = (path: string) => invoke<void>("reveal_in_finder", { path });
 export const openFullDiskAccess = () => invoke<void>("open_full_disk_access");
