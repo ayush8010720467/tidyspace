@@ -25,6 +25,12 @@ class ScanStore {
     }
   }
 
+  /** Reload totals after something changed on disk (e.g. a cleanup). */
+  async refresh() {
+    await this.load();
+    this.generation++;
+  }
+
   async start() {
     if (this.running) return;
     this.running = true;

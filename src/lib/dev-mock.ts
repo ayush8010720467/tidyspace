@@ -2,7 +2,7 @@
 // (`pnpm dev`, then open http://localhost:1420). Never bundled into the app: it's only
 // imported when `import.meta.env.DEV` and the page isn't running inside Tauri.
 import { mockIPC } from "@tauri-apps/api/mocks";
-import type { CandidateGroup, Category, DirListing, Risk, ScanEvent, ScanSummary, TreeNode } from "./api";
+import type { CandidateGroup, Category, CleanupEntry, DirListing, Risk, ScanEvent, ScanSummary, TreeNode } from "./api";
 
 const GB = 1e9;
 const now = Math.floor(Date.now() / 1000);
@@ -70,12 +70,14 @@ const listings: Record<string, DirListing> = {
   },
 };
 
-const group = (id: string, name: string, risk: Risk, why: string, gb: number, paths: string[]): CandidateGroup => ({
-  rule: { id, name, risk, why },
+let nextId = 1000;
+const group = (id: string, name: string, risk: Risk, why: string, gb: number, paths: string[], manual = false): CandidateGroup => ({
+  rule: { id, name, risk, why, manual },
   bytes: gb * GB,
   itemCount: paths.length,
   items: paths.map((path, i) => ({
-    dirId: 1000 + i,
+    id: nextId++,
+    isDir: !/\.\w{2,4}$/.test(path) || path.endsWith(".app"),
     path,
     bytes: (gb * GB) / (i + 1.5),
     files: 1000,
@@ -93,6 +95,15 @@ const candidates: CandidateGroup[] = [
   group("user-logs", "Logs", "safe", "Diagnostic logs from apps.", 0.05, ["/Users/you/Library/Logs/DiagnosticReports"]),
 ];
 
+let suggested: CandidateGroup[] = [
+  ...candidates,
+  group("trash", "Trash", "review", "Items you already deleted. Empty the Trash from Finder when you're sure; that's permanent.", 1.2, ["/Users/you/.Trash"], true),
+  group("old-installers", "Installers in Downloads", "review", "Disk images and archives you downloaded more than a week ago. Usually already installed.", 11.1, ["/Users/you/Downloads/ubuntu-24.04-desktop-amd64.iso", "/Users/you/Downloads/Xcode_16.xip", "/Users/you/Downloads/DaVinci_Resolve.dmg"]),
+  group("unused-apps", "Apps you haven't used", "review", "Not opened in 3 months. You can reinstall them later.", 3.9, ["/Applications/Blackmagic Proxy Generator Lite.app", "/Applications/Slack.app", "/Applications/Figma.app"]),
+  group("stale-large-files", "Large files you haven't opened", "careful", "Files over 100 MB not opened in 6 months. Check before removing; they may be your only copy.", 2.6, ["/Users/you/Documents/wedding-raw.mov", "/Users/you/Movies/old-export.mp4"]),
+].sort((a, b) => b.bytes - a.bytes);
+let history: CleanupEntry[] = [];
+
 export function installDevMock() {
   mockIPC((cmd, args) => {
     const a = (args ?? {}) as Record<string, unknown>;
@@ -103,6 +114,30 @@ export function installDevMock() {
         return summary;
       case "cleanup_candidates":
         return candidates;
+      case "suggestions":
+        return suggested;
+      case "cleanup_history":
+        return history;
+      case "move_to_trash": {
+        const paths = new Set(a.paths as string[]);
+        const items = suggested.flatMap((g) => g.items).filter((i) => paths.has(i.path));
+        suggested = suggested
+          .map((g) => {
+            const left = g.items.filter((i) => !paths.has(i.path));
+            return { ...g, items: left, itemCount: left.length, bytes: left.reduce((t, i) => t + i.bytes, 0) };
+          })
+          .filter((g) => g.itemCount > 0);
+        const bytes = items.reduce((t, i) => t + i.bytes, 0);
+        const id = history.length + 1;
+        history = [{ id, createdAt: now, undoneAt: null, bytes, items: items.length, inTrash: items.length }, ...history];
+        return { cleanupId: id, bytes, moved: items.map((i) => ({ path: i.path, bytes: i.bytes })), failed: [] };
+      }
+      case "undo_cleanup": {
+        const h = history.find((x) => x.id === a.id)!;
+        const n = h.inTrash;
+        history = history.map((x) => (x.id === a.id ? { ...x, inTrash: 0, undoneAt: now } : x));
+        return { restored: Array.from({ length: n }, (_, i) => ({ path: `item-${i}`, bytes: 0 })), failed: [] };
+      }
       case "dir_children":
         return listings[String(a.dir)] ?? { ...listings[13], path: [], children: listings[13].children.slice(0, 3) };
       case "start_scan": {

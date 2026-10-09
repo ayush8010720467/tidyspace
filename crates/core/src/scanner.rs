@@ -47,6 +47,8 @@ pub struct DirRecord {
     pub own_accessed: i64,
     /// Latest modification time of the files directly in this directory (0 if none).
     pub own_modified: i64,
+    /// Contains a project marker (.git, package.json, Cargo.toml…).
+    pub is_project: bool,
 }
 
 pub struct FileRecord {
@@ -209,6 +211,7 @@ impl<'a> Walker<'a> {
             mtime,
             own_accessed,
             own_modified,
+            is_project,
         }));
     }
 }

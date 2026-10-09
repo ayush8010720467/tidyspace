@@ -33,6 +33,17 @@ fn main() {
         println!("  {:>8.2} GB  {:?}  {} ({} items)", g.bytes as f64 / 1e9, g.rule.risk, g.rule.name, g.item_count);
     }
     let t = Instant::now();
+    let suggestions = idx
+        .suggestions(&tidyspace_core::rules::builtin(), &home, tidyspace_core::current(), Default::default())
+        .unwrap();
+    println!("suggestions in {:?}:", t.elapsed());
+    for g in &suggestions {
+        println!("  {:>8.2} GB  {:?}  {} ({} items)", g.bytes as f64 / 1e9, g.rule.risk, g.rule.name, g.item_count);
+        for c in g.items.iter().take(3) {
+            println!("      {:>8.2} GB  {}", c.bytes as f64 / 1e9, c.path.replace(home.to_str().unwrap(), "~"));
+        }
+    }
+    let t = Instant::now();
     let opened = tidyspace_core::current().last_opened(&opts.roots);
     println!("spotlight: {} opened items in {:?}", opened.len(), t.elapsed());
 

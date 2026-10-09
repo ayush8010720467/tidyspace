@@ -18,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Bump when the schema changes. The index is a cache of the disk, so an old
 /// version is simply dropped and rebuilt by the next scan.
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 const DROP_ALL: &str = "
 DROP TABLE IF EXISTS scans;
@@ -61,7 +61,9 @@ CREATE TABLE IF NOT EXISTS dirs (
     -- Latest access/modification of any file in the subtree; for app bundles, last launch.
     last_used INTEGER NOT NULL,
     -- Spotlight: last time the user opened this item (apps, bundles), if known.
-    opened_at INTEGER
+    opened_at INTEGER,
+    -- Holds a project marker (.git, package.json, ...).
+    project INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS dirs_parent ON dirs (parent, total_bytes DESC);
 CREATE TABLE IF NOT EXISTS files (
@@ -76,6 +78,21 @@ CREATE TABLE IF NOT EXISTS files (
 );
 CREATE INDEX IF NOT EXISTS files_dir ON files (dir, bytes DESC);
 CREATE TABLE IF NOT EXISTS denied (path TEXT PRIMARY KEY);
+
+-- Cleanup history. Not dropped on schema rebuilds: it's the user's undo log.
+CREATE TABLE IF NOT EXISTS cleanups (
+    id INTEGER PRIMARY KEY,
+    created_at INTEGER NOT NULL,
+    undone_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS cleanup_items (
+    cleanup_id INTEGER NOT NULL,
+    original_path TEXT NOT NULL,
+    trashed_path TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    restored INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS cleanup_items_cleanup ON cleanup_items (cleanup_id);
 ";
 
 #[derive(Debug, Clone, Serialize)]
@@ -146,7 +163,9 @@ pub struct DirListing {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Candidate {
-    pub dir_id: i64,
+    /// Dir id when `is_dir`, file id otherwise.
+    pub id: i64,
+    pub is_dir: bool,
     pub path: String,
     pub bytes: u64,
     pub files: u64,
@@ -166,10 +185,10 @@ pub struct CandidateGroup {
 const MAX_GROUP_ITEMS: usize = 100;
 
 pub struct Index {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
@@ -297,8 +316,8 @@ impl Index {
         {
             let mut insert_dir = tx.prepare(
                 "INSERT INTO dirs (id, parent, name, category, own_bytes, own_files, total_bytes, total_files, mtime,
-                                   last_used, opened_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                                   last_used, opened_at, project)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             )?;
             for (i, (d, (tb, tf))) in dirs.iter().zip(&totals).enumerate() {
                 let Some(d) = d else { continue };
@@ -313,7 +332,8 @@ impl Index {
                     tf,
                     d.mtime,
                     last_used[i],
-                    dir_opened[i]
+                    dir_opened[i],
+                    d.is_project
                 ])?;
                 let c = &mut by_category[d.category as usize];
                 c.0 += d.own_bytes;
@@ -482,6 +502,11 @@ impl Index {
     /// Folders matching each cleanup rule, largest first. A folder is claimed by the
     /// first rule that matches it (or an ancestor), so nothing is counted twice.
     pub fn cleanup_candidates(&self, rules: &[Rule], home: &Path) -> rusqlite::Result<Vec<CandidateGroup>> {
+        Ok(self.rule_groups(rules, home, &self.parent_map()?)?.0)
+    }
+
+    /// `parents[id]` = parent dir id.
+    pub(crate) fn parent_map(&self) -> rusqlite::Result<Vec<Option<i64>>> {
         let mut parents: Vec<Option<i64>> = Vec::new();
         for row in self.conn.prepare("SELECT id, parent FROM dirs")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
             let (id, parent): (i64, Option<i64>) = row?;
@@ -491,6 +516,16 @@ impl Index {
             }
             parents[i] = parent;
         }
+        Ok(parents)
+    }
+
+    /// Rule matches plus every dir they claimed.
+    pub(crate) fn rule_groups(
+        &self,
+        rules: &[Rule],
+        home: &Path,
+        parents: &[Option<i64>],
+    ) -> rusqlite::Result<(Vec<CandidateGroup>, std::collections::HashSet<i64>)> {
         let ancestors = |id: i64| std::iter::successors(parents.get(id as usize).copied().flatten(), |p| {
             parents.get(*p as usize).copied().flatten()
         });
@@ -501,8 +536,11 @@ impl Index {
             .optional()?;
         let mut child = self.conn.prepare("SELECT id FROM dirs WHERE parent = ?1 AND name = ?2")?;
         let mut all_children = self.conn.prepare("SELECT id FROM dirs WHERE parent = ?1")?;
-        let mut by_name = self.conn.prepare("SELECT id FROM dirs WHERE name = ?1")?;
-        let mut info = self.conn.prepare("SELECT total_bytes, total_files, last_used FROM dirs WHERE id = ?1")?;
+        let mut by_name = self.conn.prepare(
+            "SELECT d.id FROM dirs d LEFT JOIN dirs p ON p.id = d.parent
+             WHERE d.name = ?1 AND (?2 = 0 OR p.project = 1)",
+        )?;
+        let mut info = self.conn.prepare("SELECT total_bytes, total_files, last_used, name FROM dirs WHERE id = ?1")?;
 
         let mut claimed: std::collections::HashSet<i64> = Default::default();
         let mut claimed_ancestors: std::collections::HashSet<i64> = Default::default();
@@ -511,7 +549,9 @@ impl Index {
         for rule in rules {
             let mut matches: Vec<i64> = Vec::new();
             if let Some(name) = &rule.dir_name {
-                let found: Vec<i64> = by_name.query_map([name], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+                let found: Vec<i64> = by_name
+                    .query_map(params![name, rule.require_project_parent], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
                 let set: std::collections::HashSet<i64> = found.iter().copied().collect();
                 // Outermost only: node_modules inside node_modules is part of the outer one.
                 matches.extend(found.into_iter().filter(|id| !ancestors(*id).any(|a| set.contains(&a))));
@@ -543,14 +583,14 @@ impl Index {
                 if claimed.contains(&id) || claimed_ancestors.contains(&id) || ancestors(id).any(|a| claimed.contains(&a)) {
                     continue;
                 }
-                let (bytes, files, last_used): (u64, u64, i64) =
-                    info.query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-                if bytes == 0 {
+                let (bytes, files, last_used, name): (u64, u64, i64, String) =
+                    info.query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+                if bytes == 0 || rule.exclude_prefixes.iter().any(|p| name.starts_with(p.as_str())) {
                     continue;
                 }
                 claimed.insert(id);
                 claimed_ancestors.extend(ancestors(id));
-                items.push(Candidate { dir_id: id, path: String::new(), bytes, files, last_used });
+                items.push(Candidate { id, is_dir: true, path: String::new(), bytes, files, last_used });
             }
             if items.is_empty() {
                 continue;
@@ -560,12 +600,12 @@ impl Index {
             let item_count = items.len();
             items.truncate(MAX_GROUP_ITEMS);
             for c in &mut items {
-                c.path = path_string(&self.path(c.dir_id)?);
+                c.path = path_string(&self.path(c.id)?);
             }
             groups.push(CandidateGroup { rule: rule.clone(), bytes, items, item_count });
         }
         groups.sort_by_key(|g| std::cmp::Reverse(g.bytes));
-        Ok(groups)
+        Ok((groups, claimed))
     }
 
     /// Root → `dir` breadcrumbs.
@@ -641,7 +681,7 @@ impl<'a> PathLookup<'a> {
 }
 
 /// Joins crumbs into a filesystem path. The first crumb is a root and already absolute.
-fn path_string(path: &[Crumb]) -> String {
+pub(crate) fn path_string(path: &[Crumb]) -> String {
     let mut out = std::path::PathBuf::new();
     for c in path {
         out.push(&c.name);
@@ -652,10 +692,11 @@ fn path_string(path: &[Crumb]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::{set_times, TempDir};
     use std::fs;
 
-    fn fixture() -> tempdir::Dir {
-        let d = tempdir::Dir::new();
+    fn fixture() -> TempDir {
+        let d = TempDir::new();
         fs::create_dir_all(d.0.join("Downloads/sub")).unwrap();
         fs::create_dir_all(d.0.join("Documents/proj/node_modules/pkg")).unwrap();
         fs::write(d.0.join("Downloads/big.dmg"), vec![1u8; 300_000]).unwrap();
@@ -754,16 +795,6 @@ mod tests {
         assert_eq!(idx.children(None, 10).unwrap().children[0].bytes, first.total_bytes);
     }
 
-    fn set_times(path: &Path, atime: i64, mtime: i64) {
-        use std::os::unix::ffi::OsStrExt;
-        let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
-        let tv = [
-            libc::timeval { tv_sec: atime, tv_usec: 0 },
-            libc::timeval { tv_sec: mtime, tv_usec: 0 },
-        ];
-        assert_eq!(unsafe { libc::utimes(c.as_ptr(), tv.as_ptr()) }, 0);
-    }
-
     fn find(idx: &Index, parent: Option<i64>, name: &str) -> Node {
         idx.children(parent, 100)
             .unwrap()
@@ -775,7 +806,7 @@ mod tests {
 
     #[test]
     fn last_used_rolls_up_and_apps_use_their_executable() {
-        let d = tempdir::Dir::new();
+        let d = TempDir::new();
         let exe_dir = d.0.join("Applications/Old.app/Contents/MacOS");
         let res_dir = d.0.join("Applications/Old.app/Contents/Resources");
         fs::create_dir_all(&exe_dir).unwrap();
@@ -806,7 +837,7 @@ mod tests {
 
     #[test]
     fn project_folders_are_developer() {
-        let d = tempdir::Dir::new();
+        let d = TempDir::new();
         fs::create_dir_all(d.0.join("Documents/site/.git")).unwrap();
         fs::create_dir_all(d.0.join("Documents/site/src")).unwrap();
         fs::write(d.0.join("Documents/site/src/main.js"), vec![0u8; 20_000]).unwrap();
@@ -834,6 +865,7 @@ mod tests {
                 mtime: 0,
                 own_accessed: 0,
                 own_modified: 0,
+                is_project: false,
             })
         };
         let dirs = vec![rec(0, None, "/Users/me"), rec(1, Some(0), "Downloads"), rec(2, Some(1), "Thing.app")];
@@ -857,10 +889,11 @@ mod tests {
     #[test]
     fn cleanup_rules_match_once_each() {
         use crate::rules::{Risk, Rule};
-        let d = tempdir::Dir::new();
+        let d = TempDir::new();
         for dir in [
             "Library/Caches/Homebrew",
             "Library/Caches/com.example",
+            "Library/Caches/com.apple.bird",
             "Library/Application Support/Slack/Cache",
             "proj/node_modules/a/node_modules",
             "other/node_modules",
@@ -875,8 +908,11 @@ mod tests {
             name: id.into(),
             why: String::new(),
             risk: Risk::Safe,
+            manual: false,
             paths: paths.iter().map(|p| p.to_string()).collect(),
             dir_name: dir_name.map(Into::into),
+            require_project_parent: false,
+            exclude_prefixes: vec!["com.apple.".into()],
         };
         let rules = vec![
             rule("brew", &["~/Library/Caches/Homebrew"], None),
@@ -904,28 +940,5 @@ mod tests {
         assert_eq!(nm.item_count, 2);
         assert!(nm.items.iter().all(|c| c.path.matches("node_modules").count() == 1));
         assert!(get("missing").is_none());
-    }
-
-    /// Minimal self-cleaning temp dir, to avoid a dev-dependency.
-    mod tempdir {
-        pub struct Dir(pub std::path::PathBuf);
-        impl Dir {
-            pub fn new() -> Self {
-                use std::sync::atomic::{AtomicU32, Ordering};
-                static N: AtomicU32 = AtomicU32::new(0);
-                let p = std::env::temp_dir().join(format!(
-                    "tidyspace-test-{}-{}",
-                    std::process::id(),
-                    N.fetch_add(1, Ordering::Relaxed)
-                ));
-                std::fs::create_dir_all(&p).unwrap();
-                Dir(p.canonicalize().unwrap())
-            }
-        }
-        impl Drop for Dir {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
     }
 }

@@ -11,6 +11,44 @@ impl PlatformApi for MacOs {
         spotlight::last_used(roots)
     }
 
+    fn bundle_identifier(&self, app: &Path) -> Option<String> {
+        use objc2::rc::autoreleasepool;
+        use objc2_foundation::{NSBundle, NSString};
+        autoreleasepool(|_| {
+            let bundle = NSBundle::bundleWithPath(&NSString::from_str(app.to_str()?))?;
+            Some(bundle.bundleIdentifier()?.to_string())
+        })
+    }
+
+    fn is_system_protected(&self, path: &Path) -> bool {
+        use std::os::macos::fs::MetadataExt;
+        const UF_IMMUTABLE: u32 = 0x0000_0002;
+        const UF_APPEND: u32 = 0x0000_0004;
+        const SF_IMMUTABLE: u32 = 0x0002_0000;
+        const SF_APPEND: u32 = 0x0004_0000;
+        const SF_RESTRICTED: u32 = 0x0008_0000;
+        const SF_NOUNLINK: u32 = 0x0010_0000;
+        let mask = UF_IMMUTABLE | UF_APPEND | SF_IMMUTABLE | SF_APPEND | SF_RESTRICTED | SF_NOUNLINK;
+        std::fs::symlink_metadata(path).is_ok_and(|m| m.st_flags() & mask != 0)
+    }
+
+    fn move_to_trash(&self, path: &Path) -> std::result::Result<PathBuf, String> {
+        use objc2::rc::autoreleasepool;
+        use objc2_foundation::{NSFileManager, NSString, NSURL};
+        autoreleasepool(|_| {
+            let path_str = path.to_str().ok_or("Path isn't valid UTF-8")?;
+            let url = NSURL::fileURLWithPath(&NSString::from_str(path_str));
+            let mut resulting = None;
+            NSFileManager::defaultManager()
+                .trashItemAtURL_resultingItemURL_error(&url, Some(&mut resulting))
+                .map_err(|e| e.localizedDescription().to_string())?;
+            resulting
+                .and_then(|u| u.path())
+                .map(|p| PathBuf::from(p.to_string()))
+                .ok_or_else(|| "Moved to the Trash, but macOS didn't report where".to_string())
+        })
+    }
+
     fn volume_info(&self, path: &Path) -> Result<VolumeInfo> {
         let io_err = |source| Error::Io {
             path: path.display().to_string(),
@@ -369,6 +407,40 @@ mod tests {
             assert!(path.starts_with("/Applications"), "{path:?}");
             assert!(*when > 946_684_800, "{path:?} at {when}"); // after 2000-01-01
         }
+    }
+
+    #[test]
+    fn apple_apps_have_apple_bundle_ids() {
+        // Every macOS install has these.
+        let id = MacOs.bundle_identifier(Path::new("/System/Applications/Calculator.app"));
+        assert_eq!(id.as_deref(), Some("com.apple.calculator"));
+        assert_eq!(MacOs.bundle_identifier(Path::new("/definitely/not/here.app")), None);
+    }
+
+    #[test]
+    fn system_files_are_protected() {
+        assert!(MacOs.is_system_protected(Path::new("/System/Applications/Calculator.app")));
+        // (The temp folder itself is flagged no-unlink, so test a file inside it.)
+        let f = std::env::temp_dir().join(format!("tidyspace-flags-{}", std::process::id()));
+        std::fs::write(&f, b"x").unwrap();
+        assert!(!MacOs.is_system_protected(&f));
+        std::fs::remove_file(&f).unwrap();
+    }
+
+    /// Touches the real Trash, so it only runs on request:
+    /// `cargo test -p tidyspace-core real_trash -- --ignored`. Leaves nothing behind.
+    #[test]
+    #[ignore]
+    fn real_trash_round_trip() {
+        let f = std::env::temp_dir().join(format!("tidyspace-trash-test-{}.txt", std::process::id()));
+        std::fs::write(&f, b"tidyspace").unwrap();
+        let trashed = MacOs.move_to_trash(&f).expect("move to Trash");
+        assert!(!f.exists());
+        assert!(trashed.exists(), "{trashed:?} should be in the Trash");
+        assert!(trashed.components().any(|c| c.as_os_str() == ".Trash" || c.as_os_str() == ".Trashes"), "{trashed:?}");
+        std::fs::rename(&trashed, &f).unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"tidyspace");
+        std::fs::remove_file(&f).unwrap();
     }
 
     #[test]

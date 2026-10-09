@@ -4,12 +4,17 @@
 //! [`platform::PlatformApi`] so the scanner, rules and memory model stay testable.
 
 pub mod category;
+pub mod cleanup;
 pub mod index;
 pub mod platform;
 pub mod rules;
+pub mod safety;
 pub mod scanner;
+#[cfg(test)]
+mod test_util;
 
 pub use category::{Category, Classifier};
+pub use cleanup::{CleanupEntry, CleanupReport, SuggestOptions, UndoReport};
 pub use index::{Candidate, CandidateGroup, DirListing, Index, Node, NodeKind, ScanSummary};
 pub use platform::{current, PlatformApi, VolumeInfo};
 pub use scanner::{Progress, ScanOptions};

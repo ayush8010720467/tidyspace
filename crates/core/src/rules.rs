@@ -26,16 +26,43 @@ pub struct Rule {
     pub name: String,
     pub why: String,
     pub risk: Risk,
+    /// TidySpace only points the user at it (e.g. the Trash, emptied from Finder).
+    #[serde(default)]
+    pub manual: bool,
     #[serde(default, skip_serializing)]
     pub paths: Vec<String>,
     #[serde(default, skip_serializing)]
     pub dir_name: Option<String>,
+    /// With `dir_name`: only match when the parent folder is a software project
+    /// (so global installs like `~/.nvm/.../lib/node_modules` are left alone).
+    #[serde(default, skip_serializing)]
+    pub require_project_parent: bool,
+    /// Skip matched folders whose name starts with one of these (e.g. Apple's own caches).
+    #[serde(default, skip_serializing)]
+    pub exclude_prefixes: Vec<String>,
 }
 
 #[derive(Deserialize)]
 struct RulePack {
     version: u32,
     rules: Vec<Rule>,
+}
+
+impl Rule {
+    /// A rule for suggestions computed in code rather than matched from the pack.
+    pub fn synthetic(id: &str, name: &str, why: &str, risk: Risk) -> Rule {
+        Rule {
+            id: id.into(),
+            name: name.into(),
+            why: why.into(),
+            risk,
+            manual: false,
+            paths: Vec::new(),
+            dir_name: None,
+            require_project_parent: false,
+            exclude_prefixes: Vec::new(),
+        }
+    }
 }
 
 /// The rule pack shipped with the app. Earlier rules win when two match the same folder.

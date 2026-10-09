@@ -9,7 +9,8 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 use tidyspace_core::rules::Rule;
 use tidyspace_core::{
-    scanner, CandidateGroup, Classifier, DirListing, Index, Progress, ScanOptions, ScanSummary, VolumeInfo,
+    scanner, CandidateGroup, Classifier, CleanupEntry, CleanupReport, DirListing, Index, Progress, ScanOptions,
+    ScanSummary, SuggestOptions, UndoReport, VolumeInfo,
 };
 
 /// Files at least this large are listed individually in the explorer.
@@ -50,6 +51,45 @@ pub fn dir_children(state: State<AppState>, dir: Option<i64>) -> Result<DirListi
 #[tauri::command]
 pub fn cleanup_candidates(state: State<AppState>) -> Result<Vec<CandidateGroup>, String> {
     state.reader.lock().unwrap().cleanup_candidates(&state.rules, &scanner::home_dir()).map_err(err)
+}
+
+/// Everything worth considering removing. `stale_days` is the "not used in" threshold.
+#[tauri::command]
+pub fn suggestions(state: State<AppState>, stale_days: Option<i64>) -> Result<Vec<CandidateGroup>, String> {
+    let opts = SuggestOptions { stale_days: stale_days.unwrap_or(180).clamp(30, 3650), ..Default::default() };
+    state
+        .reader
+        .lock()
+        .unwrap()
+        .suggestions(&state.rules, &scanner::home_dir(), tidyspace_core::current(), opts)
+        .map_err(err)
+}
+
+/// Moves items to the Trash. Every path is re-checked against the safety rules and
+/// must exist in the last scan, whatever the UI sent.
+#[tauri::command]
+pub fn move_to_trash(state: State<AppState>, paths: Vec<String>) -> Result<CleanupReport, String> {
+    if state.scan_cancel.lock().unwrap().is_some() {
+        return Err("Wait for the scan to finish before cleaning up".into());
+    }
+    state.reader.lock().unwrap().move_to_trash(&paths, &scanner::home_dir(), tidyspace_core::current()).map_err(err)
+}
+
+#[tauri::command]
+pub fn cleanup_history(state: State<AppState>) -> Result<Vec<CleanupEntry>, String> {
+    state.reader.lock().unwrap().cleanup_history(20).map_err(err)
+}
+
+#[tauri::command]
+pub fn undo_cleanup(state: State<AppState>, id: i64) -> Result<UndoReport, String> {
+    state.reader.lock().unwrap().undo_cleanup(id).map_err(err)
+}
+
+/// Opens the Trash in Finder (emptying it is left to the user).
+#[tauri::command]
+pub fn open_trash() -> Result<(), String> {
+    std::process::Command::new("/usr/bin/open").arg(scanner::home_dir().join(".Trash")).spawn().map_err(err)?;
+    Ok(())
 }
 
 #[derive(Clone, Serialize)]

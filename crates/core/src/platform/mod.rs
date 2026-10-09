@@ -27,6 +27,22 @@ pub trait PlatformApi: Send + Sync {
     fn last_opened(&self, _roots: &[PathBuf]) -> Vec<(PathBuf, i64)> {
         Vec::new()
     }
+
+    /// The bundle identifier of an app bundle (`com.apple.Safari`), if it has one.
+    fn bundle_identifier(&self, _app: &Path) -> Option<String> {
+        None
+    }
+
+    /// The OS marks this item as untouchable (SIP-restricted, immutable, append-only).
+    fn is_system_protected(&self, _path: &Path) -> bool {
+        false
+    }
+
+    /// Moves an item to the user's Trash and returns where it ended up, so it can be
+    /// put back. Never deletes.
+    fn move_to_trash(&self, _path: &Path) -> std::result::Result<PathBuf, String> {
+        Err("Moving to the Trash isn't supported on this platform".into())
+    }
 }
 
 /// The implementation for the platform we were compiled for.

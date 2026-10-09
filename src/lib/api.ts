@@ -66,10 +66,13 @@ export interface CleanupRule {
   name: string;
   why: string;
   risk: Risk;
+  /** Shown for information; the user acts on it in Finder (e.g. the Trash). */
+  manual: boolean;
 }
 
 export interface Candidate {
-  dirId: number;
+  id: number;
+  isDir: boolean;
   path: string;
   bytes: number;
   files: number;
@@ -83,6 +86,37 @@ export interface CandidateGroup {
   itemCount: number;
 }
 
+export interface Moved {
+  path: string;
+  bytes: number;
+}
+
+export interface Failed {
+  path: string;
+  reason: string;
+}
+
+export interface CleanupReport {
+  cleanupId: number | null;
+  bytes: number;
+  moved: Moved[];
+  failed: Failed[];
+}
+
+export interface CleanupEntry {
+  id: number;
+  createdAt: number;
+  undoneAt: number | null;
+  bytes: number;
+  items: number;
+  inTrash: number;
+}
+
+export interface UndoReport {
+  restored: Moved[];
+  failed: Failed[];
+}
+
 export type ScanEvent =
   | { kind: "progress"; files: number; dirs: number; bytes: number; current: string }
   | { kind: "done"; summary: ScanSummary | null }
@@ -93,6 +127,11 @@ export const volumeInfo = () => invoke<VolumeInfo>("volume_info");
 export const latestScan = () => invoke<ScanSummary | null>("latest_scan");
 export const dirChildren = (dir: number | null) => invoke<DirListing>("dir_children", { dir });
 export const cleanupCandidates = () => invoke<CandidateGroup[]>("cleanup_candidates");
+export const suggestions = (staleDays: number) => invoke<CandidateGroup[]>("suggestions", { staleDays });
+export const moveToTrash = (paths: string[]) => invoke<CleanupReport>("move_to_trash", { paths });
+export const cleanupHistory = () => invoke<CleanupEntry[]>("cleanup_history");
+export const undoCleanup = (id: number) => invoke<UndoReport>("undo_cleanup", { id });
+export const openTrash = () => invoke<void>("open_trash");
 export const cancelScan = () => invoke<void>("cancel_scan");
 export const revealInFinder = (path: string) => invoke<void>("reveal_in_finder", { path });
 export const openFullDiskAccess = () => invoke<void>("open_full_disk_access");

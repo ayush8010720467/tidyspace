@@ -8,6 +8,7 @@
   const nav = [
     { href: "/", label: "Overview" },
     { href: "/explore", label: "Explore" },
+    { href: "/clean", label: "Clean up" },
   ];
 
   onMount(() => {

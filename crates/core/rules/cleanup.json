@@ -1,74 +1,202 @@
 {
   "version": 1,
   "rules": [
-    { "id": "trash", "name": "Trash", "risk": "review",
-      "why": "Items you already deleted. Emptying the Trash is permanent.",
-      "paths": ["~/.Trash"] },
-
-    { "id": "xcode-derived-data", "name": "Xcode build data", "risk": "safe",
+    {
+      "id": "trash",
+      "name": "Trash",
+      "risk": "review",
+      "why": "Items you already deleted. Empty the Trash from Finder when you're sure; that's permanent.",
+      "paths": [
+        "~/.Trash"
+      ],
+      "manual": true
+    },
+    {
+      "id": "xcode-derived-data",
+      "name": "Xcode build data",
+      "risk": "safe",
       "why": "Intermediate build products. Xcode rebuilds them on the next build.",
-      "paths": ["~/Library/Developer/Xcode/DerivedData/*"] },
-    { "id": "xcode-device-support", "name": "Xcode device support files", "risk": "review",
+      "paths": [
+        "~/Library/Developer/Xcode/DerivedData/*"
+      ]
+    },
+    {
+      "id": "xcode-device-support",
+      "name": "Xcode device support files",
+      "risk": "review",
       "why": "Debug symbols for iOS versions you once connected. Re-downloaded when needed.",
-      "paths": ["~/Library/Developer/Xcode/iOS DeviceSupport/*", "~/Library/Developer/Xcode/watchOS DeviceSupport/*"] },
-    { "id": "xcode-archives", "name": "Xcode archives", "risk": "careful",
+      "paths": [
+        "~/Library/Developer/Xcode/iOS DeviceSupport/*",
+        "~/Library/Developer/Xcode/watchOS DeviceSupport/*"
+      ]
+    },
+    {
+      "id": "xcode-archives",
+      "name": "Xcode archives",
+      "risk": "careful",
       "why": "Builds you archived for release. Needed to read crash reports for those versions.",
-      "paths": ["~/Library/Developer/Xcode/Archives/*"] },
-    { "id": "simulator-caches", "name": "Simulator caches", "risk": "safe",
+      "paths": [
+        "~/Library/Developer/Xcode/Archives/*"
+      ]
+    },
+    {
+      "id": "simulator-caches",
+      "name": "Simulator caches",
+      "risk": "safe",
       "why": "Caches the iOS Simulator rebuilds automatically.",
-      "paths": ["~/Library/Developer/CoreSimulator/Caches/*"] },
-    { "id": "simulator-devices", "name": "Simulator devices", "risk": "review",
+      "paths": [
+        "~/Library/Developer/CoreSimulator/Caches/*"
+      ]
+    },
+    {
+      "id": "simulator-devices",
+      "name": "Simulator devices",
+      "risk": "review",
       "why": "Simulated iPhones and iPads, including apps and data installed on them.",
-      "paths": ["~/Library/Developer/CoreSimulator/Devices/*"] },
-    { "id": "android-emulators", "name": "Android emulators", "risk": "review",
+      "paths": [
+        "~/Library/Developer/CoreSimulator/Devices/*"
+      ]
+    },
+    {
+      "id": "android-emulators",
+      "name": "Android emulators",
+      "risk": "review",
       "why": "Android virtual devices and their data. Android Studio can recreate them.",
-      "paths": ["~/.android/avd/*"] },
-    { "id": "android-system-images", "name": "Android system images", "risk": "review",
+      "paths": [
+        "~/.android/avd/*"
+      ]
+    },
+    {
+      "id": "android-system-images",
+      "name": "Android system images",
+      "risk": "review",
       "why": "Emulator OS images. Re-downloadable from Android Studio's SDK Manager.",
-      "paths": ["~/Library/Android/sdk/system-images/*"] },
-
-    { "id": "homebrew-cache", "name": "Homebrew downloads", "risk": "safe",
+      "paths": [
+        "~/Library/Android/sdk/system-images/*"
+      ]
+    },
+    {
+      "id": "homebrew-cache",
+      "name": "Homebrew downloads",
+      "risk": "safe",
       "why": "Downloaded installers Homebrew keeps after installing.",
-      "paths": ["~/Library/Caches/Homebrew"] },
-    { "id": "npm-cache", "name": "npm cache", "risk": "safe",
+      "paths": [
+        "~/Library/Caches/Homebrew"
+      ]
+    },
+    {
+      "id": "npm-cache",
+      "name": "npm cache",
+      "risk": "safe",
       "why": "Downloaded packages. npm fetches them again when needed.",
-      "paths": ["~/.npm/_cacache"] },
-    { "id": "yarn-cache", "name": "Yarn cache", "risk": "safe",
+      "paths": [
+        "~/.npm/_cacache"
+      ]
+    },
+    {
+      "id": "yarn-cache",
+      "name": "Yarn cache",
+      "risk": "safe",
       "why": "Downloaded packages. Yarn fetches them again when needed.",
-      "paths": ["~/Library/Caches/Yarn"] },
-    { "id": "pnpm-store", "name": "pnpm store", "risk": "review",
+      "paths": [
+        "~/Library/Caches/Yarn"
+      ]
+    },
+    {
+      "id": "pnpm-store",
+      "name": "pnpm store",
+      "risk": "review",
       "why": "Shared package store. Projects re-download on next install.",
-      "paths": ["~/Library/pnpm/store", "~/.pnpm-store"] },
-    { "id": "pip-cache", "name": "pip cache", "risk": "safe",
+      "paths": [
+        "~/Library/pnpm/store",
+        "~/.pnpm-store"
+      ]
+    },
+    {
+      "id": "pip-cache",
+      "name": "pip cache",
+      "risk": "safe",
       "why": "Downloaded Python packages. pip fetches them again when needed.",
-      "paths": ["~/Library/Caches/pip"] },
-    { "id": "cargo-cache", "name": "Rust crate cache", "risk": "safe",
+      "paths": [
+        "~/Library/Caches/pip"
+      ]
+    },
+    {
+      "id": "cargo-cache",
+      "name": "Rust crate cache",
+      "risk": "safe",
       "why": "Downloaded crates. Cargo fetches them again on the next build.",
-      "paths": ["~/.cargo/registry/cache", "~/.cargo/registry/src"] },
-    { "id": "gradle-cache", "name": "Gradle cache", "risk": "safe",
+      "paths": [
+        "~/.cargo/registry/cache",
+        "~/.cargo/registry/src"
+      ]
+    },
+    {
+      "id": "gradle-cache",
+      "name": "Gradle cache",
+      "risk": "safe",
       "why": "Downloaded dependencies and build caches. Gradle rebuilds them.",
-      "paths": ["~/.gradle/caches"] },
-    { "id": "go-build-cache", "name": "Go build cache", "risk": "safe",
+      "paths": [
+        "~/.gradle/caches"
+      ]
+    },
+    {
+      "id": "go-build-cache",
+      "name": "Go build cache",
+      "risk": "safe",
       "why": "Compiled packages. Go rebuilds them on the next build.",
-      "paths": ["~/Library/Caches/go-build"] },
-    { "id": "cocoapods-cache", "name": "CocoaPods cache", "risk": "safe",
+      "paths": [
+        "~/Library/Caches/go-build"
+      ]
+    },
+    {
+      "id": "cocoapods-cache",
+      "name": "CocoaPods cache",
+      "risk": "safe",
       "why": "Downloaded pods. CocoaPods fetches them again when needed.",
-      "paths": ["~/Library/Caches/CocoaPods"] },
-    { "id": "docker-data", "name": "Docker disk image", "risk": "careful",
+      "paths": [
+        "~/Library/Caches/CocoaPods"
+      ]
+    },
+    {
+      "id": "docker-data",
+      "name": "Docker disk image",
+      "risk": "careful",
       "why": "All your containers, images and volumes. Clean up from Docker Desktop instead.",
-      "paths": ["~/Library/Containers/com.docker.docker/Data/vms"] },
-    { "id": "node-modules", "name": "Project dependencies (node_modules)", "risk": "review",
+      "paths": [
+        "~/Library/Containers/com.docker.docker/Data/vms"
+      ]
+    },
+    {
+      "id": "node-modules",
+      "name": "Project dependencies (node_modules)",
+      "risk": "review",
       "why": "Installed JavaScript packages. Reinstall with npm/yarn/pnpm install.",
-      "dirName": "node_modules" },
-
-    { "id": "ios-backups", "name": "iPhone & iPad backups", "risk": "careful",
+      "dirName": "node_modules",
+      "requireProjectParent": true
+    },
+    {
+      "id": "ios-backups",
+      "name": "iPhone & iPad backups",
+      "risk": "careful",
       "why": "Local device backups. Make sure you have a newer backup before removing.",
-      "paths": ["~/Library/Application Support/MobileSync/Backup/*"] },
-    { "id": "mail-downloads", "name": "Mail attachments", "risk": "safe",
+      "paths": [
+        "~/Library/Application Support/MobileSync/Backup/*"
+      ]
+    },
+    {
+      "id": "mail-downloads",
+      "name": "Mail attachments",
+      "risk": "safe",
       "why": "Copies of attachments you opened. The originals stay in your email.",
-      "paths": ["~/Library/Containers/com.apple.mail/Data/Library/Mail Downloads"] },
-
-    { "id": "app-web-caches", "name": "App web caches", "risk": "safe",
+      "paths": [
+        "~/Library/Containers/com.apple.mail/Data/Library/Mail Downloads"
+      ]
+    },
+    {
+      "id": "app-web-caches",
+      "name": "App web caches",
+      "risk": "safe",
       "why": "Browser-engine caches inside apps like Slack, Discord, Notion and VS Code. Rebuilt automatically.",
       "paths": [
         "~/Library/Application Support/*/Cache",
@@ -78,12 +206,31 @@
         "~/Library/Application Support/*/*/Cache",
         "~/Library/Application Support/*/*/Code Cache",
         "~/Library/Application Support/*/*/Service Worker/CacheStorage"
-      ] },
-    { "id": "user-caches", "name": "App caches", "risk": "safe",
+      ]
+    },
+    {
+      "id": "user-caches",
+      "name": "App caches",
+      "risk": "safe",
       "why": "Temporary data apps rebuild automatically. Apps may be a little slower the first time.",
-      "paths": ["~/Library/Caches/*"] },
-    { "id": "user-logs", "name": "Logs", "risk": "safe",
+      "paths": [
+        "~/Library/Caches/*"
+      ],
+      "excludePrefixes": [
+        "com.apple."
+      ]
+    },
+    {
+      "id": "user-logs",
+      "name": "Logs",
+      "risk": "safe",
       "why": "Diagnostic logs from apps.",
-      "paths": ["~/Library/Logs/*"] }
+      "paths": [
+        "~/Library/Logs/*"
+      ],
+      "excludePrefixes": [
+        "com.apple."
+      ]
+    }
   ]
 }

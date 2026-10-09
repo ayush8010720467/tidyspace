@@ -27,6 +27,7 @@
       <h2>Caches & leftovers</h2>
       <p>
         <strong>{formatBytes(total)}</strong> found · <strong>{formatBytes(safe)}</strong> is safe to remove
+        · <a href="/clean">Review & clean up →</a>
       </p>
     </header>
 
@@ -45,7 +46,7 @@
           </button>
           {#if open === g.rule.id}
             <ul class="items">
-              {#each g.items as item (item.dirId)}
+              {#each g.items as item (item.id)}
                 <li>
                   <span class="path" title={item.path}>{home(item.path)}</span>
                   <span class="muted">{item.lastUsed ? `used ${formatAgo(item.lastUsed)}` : ""}</span>
@@ -90,6 +91,11 @@
   }
   header strong {
     color: var(--text-primary);
+  }
+  header a {
+    color: var(--accent);
+    text-decoration: none;
+    font-weight: 600;
   }
   ul {
     list-style: none;
