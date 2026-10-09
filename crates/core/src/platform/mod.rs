@@ -1,4 +1,5 @@
 use serde::Serialize;
+use std::ffi::OsStr;
 use std::path::Path;
 
 #[cfg(target_os = "macos")]
@@ -9,9 +10,12 @@ mod macos;
 #[serde(rename_all = "camelCase")]
 pub struct VolumeInfo {
     pub total: u64,
-    /// Free space usable by an unprivileged process (`f_bavail`).
+    /// Free right now (`f_bavail`).
     pub available: u64,
     pub used: u64,
+    /// Space macOS can free on demand (local snapshots, iCloud-evictable files, caches).
+    /// Finder's "Available" is `available + purgeable`.
+    pub purgeable: u64,
 }
 
 /// OS-specific operations. One implementation per platform.
@@ -39,4 +43,75 @@ impl PlatformApi for Unsupported {
     fn volume_info(&self, _path: &Path) -> crate::Result<VolumeInfo> {
         Err(crate::Error::Unsupported)
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryKind {
+    File,
+    Dir,
+    /// Symlinks, sockets, devices: never followed or counted.
+    Other,
+}
+
+/// One directory entry, as returned by [`read_dir`]. Symlinks are not followed.
+#[derive(Debug)]
+pub struct DirEntry<'a> {
+    pub name: &'a OsStr,
+    pub kind: EntryKind,
+    pub dev: u64,
+    pub ino: u64,
+    pub nlink: u32,
+    /// Bytes allocated on disk.
+    pub alloc: u64,
+    /// Logical length.
+    pub size: u64,
+    pub mtime: i64,
+    pub atime: i64,
+    /// Another filesystem is mounted on this directory.
+    pub mount_point: bool,
+}
+
+/// Calls `f` for every entry in `path`. This is the scanner's hot path: on macOS it
+/// uses `getattrlistbulk`, which returns metadata for many entries per syscall
+/// instead of one `lstat` per file.
+pub fn read_dir(path: &Path, f: &mut dyn FnMut(&DirEntry)) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::read_dir_bulk(path, f)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        read_dir_std(path, f)
+    }
+}
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn read_dir_std(path: &Path, f: &mut dyn FnMut(&DirEntry)) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    for entry in std::fs::read_dir(path)?.flatten() {
+        // DirEntry::metadata does not follow symlinks.
+        let Ok(m) = entry.metadata() else { continue };
+        let ft = m.file_type();
+        let kind = if ft.is_dir() {
+            EntryKind::Dir
+        } else if ft.is_file() {
+            EntryKind::File
+        } else {
+            EntryKind::Other
+        };
+        let name = entry.file_name();
+        f(&DirEntry {
+            name: &name,
+            kind,
+            dev: m.dev(),
+            ino: m.ino(),
+            nlink: m.nlink() as u32,
+            alloc: m.blocks() * 512,
+            size: m.len(),
+            mtime: m.mtime(),
+            atime: m.atime(),
+            mount_point: false,
+        });
+    }
+    Ok(())
 }

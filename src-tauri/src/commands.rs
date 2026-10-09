@@ -1,13 +1,132 @@
 //! The command surface exposed to the UI. Keep these thin: real logic lives in `tidyspace-core`.
 
+use serde::Serialize;
 use std::path::PathBuf;
-use tidyspace_core::VolumeInfo;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tauri::ipc::Channel;
+use tauri::{AppHandle, Manager, State};
+use tidyspace_core::{scanner, Classifier, DirListing, Index, Progress, ScanOptions, ScanSummary, VolumeInfo};
+
+/// Files at least this large are listed individually in the explorer.
+const FILE_RECORD_MIN: u64 = 1 << 20;
+/// Most rectangles the explorer draws at one level; the rest fold into one.
+const LISTING_LIMIT: usize = 80;
+
+pub struct AppState {
+    pub db_path: PathBuf,
+    /// Read connection for the UI. The scan writes through its own connection.
+    pub reader: Mutex<Index>,
+    /// Set while a scan is running; storing `true` cancels it.
+    pub scan_cancel: Mutex<Option<Arc<AtomicBool>>>,
+}
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
 
 /// Capacity of the volume holding the user's home folder (the APFS Data volume on macOS).
 #[tauri::command]
 pub fn volume_info() -> Result<VolumeInfo, String> {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| "/".into());
-    tidyspace_core::current()
-        .volume_info(&home)
-        .map_err(|e| e.to_string())
+    tidyspace_core::current().volume_info(&scanner::home_dir()).map_err(err)
+}
+
+#[tauri::command]
+pub fn latest_scan(state: State<AppState>) -> Result<Option<ScanSummary>, String> {
+    state.reader.lock().unwrap().latest_summary().map_err(err)
+}
+
+#[tauri::command]
+pub fn dir_children(state: State<AppState>, dir: Option<i64>) -> Result<DirListing, String> {
+    state.reader.lock().unwrap().children(dir, LISTING_LIMIT).map_err(err)
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum ScanEvent {
+    Progress { files: u64, dirs: u64, bytes: u64, current: String },
+    Done { summary: Option<ScanSummary> },
+    Cancelled,
+    Failed { message: String },
+}
+
+/// Starts a background scan and streams progress to `on_event` every 250 ms.
+#[tauri::command]
+pub fn start_scan(app: AppHandle, state: State<AppState>, on_event: Channel<ScanEvent>) -> Result<(), String> {
+    let cancel = {
+        let mut slot = state.scan_cancel.lock().unwrap();
+        if slot.is_some() {
+            return Err("A scan is already running".into());
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        *slot = Some(cancel.clone());
+        cancel
+    };
+    let db_path = state.db_path.clone();
+
+    std::thread::Builder::new()
+        .name("scan".into())
+        .spawn(move || {
+            let progress = Progress::default();
+            let done = AtomicBool::new(false);
+            let result = std::thread::scope(|s| {
+                s.spawn(|| {
+                    while !done.load(Relaxed) {
+                        let current = progress.current.lock().unwrap().to_string_lossy().into_owned();
+                        let _ = on_event.send(ScanEvent::Progress {
+                            files: progress.files.load(Relaxed),
+                            dirs: progress.dirs.load(Relaxed),
+                            bytes: progress.bytes.load(Relaxed),
+                            current,
+                        });
+                        std::thread::sleep(Duration::from_millis(250));
+                    }
+                });
+                let result = run_scan(&db_path, &progress, &cancel);
+                done.store(true, Relaxed);
+                result
+            });
+            let event = match result {
+                Ok(Some(summary)) => ScanEvent::Done { summary: Some(summary) },
+                Ok(None) => ScanEvent::Cancelled,
+                Err(message) => ScanEvent::Failed { message },
+            };
+            *app.state::<AppState>().scan_cancel.lock().unwrap() = None;
+            let _ = on_event.send(event);
+        })
+        .map_err(err)?;
+    Ok(())
+}
+
+fn run_scan(db_path: &std::path::Path, progress: &Progress, cancel: &AtomicBool) -> Result<Option<ScanSummary>, String> {
+    let home = scanner::home_dir();
+    let opts = ScanOptions { roots: scanner::default_roots(&home), file_record_min: FILE_RECORD_MIN };
+    let volume = tidyspace_core::current().volume_info(&home).ok();
+    let mut writer = Index::open(db_path).map_err(err)?;
+    writer.scan(&opts, &Classifier::new(&home), volume, progress, cancel).map_err(err)
+}
+
+#[tauri::command]
+pub fn cancel_scan(state: State<AppState>) {
+    if let Some(cancel) = state.scan_cancel.lock().unwrap().as_ref() {
+        cancel.store(true, Relaxed);
+    }
+}
+
+/// Opens a Finder window with the item selected.
+#[tauri::command]
+pub fn reveal_in_finder(path: String) -> Result<(), String> {
+    std::process::Command::new("/usr/bin/open").arg("-R").arg(&path).spawn().map_err(err)?;
+    Ok(())
+}
+
+/// Opens System Settings at Privacy & Security → Full Disk Access.
+#[tauri::command]
+pub fn open_full_disk_access() -> Result<(), String> {
+    std::process::Command::new("/usr/bin/open")
+        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+        .spawn()
+        .map_err(err)?;
+    Ok(())
 }

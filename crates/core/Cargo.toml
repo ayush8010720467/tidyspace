@@ -9,3 +9,9 @@ description = "Platform-agnostic scanning, memory and recommendation engine for 
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 libc = "0.2"
+rayon = "1.12.0"
+rusqlite = { version = "0.40", features = ["fallible_uint"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSURL", "NSString", "NSValue", "NSError", "NSObject"] }

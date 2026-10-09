@@ -1,0 +1,140 @@
+<script lang="ts">
+  import { onMount, type Snippet } from "svelte";
+  import { page } from "$app/state";
+  import { scan } from "$lib/scan.svelte";
+
+  let { children }: { children: Snippet } = $props();
+
+  const nav = [
+    { href: "/", label: "Overview" },
+    { href: "/explore", label: "Explore" },
+  ];
+
+  onMount(() => {
+    scan.load();
+  });
+</script>
+
+<div class="app">
+  <nav>
+    <div class="brand">TidySpace</div>
+    {#each nav as item (item.href)}
+      <a href={item.href} class:active={page.url.pathname === item.href}>{item.label}</a>
+    {/each}
+  </nav>
+  <main>
+    {@render children()}
+  </main>
+</div>
+
+<style>
+  :root {
+    color-scheme: light;
+    --page: #f9f9f7;
+    --surface-1: #fcfcfb;
+    --sidebar: #f1f0ec;
+    --text-primary: #0b0b0b;
+    --text-primary-on-light: #0b0b0b;
+    --text-secondary: #52514e;
+    --text-muted: #898781;
+    --gridline: #e1e0d9;
+    --baseline: #c3c2b7;
+    --border: rgba(11, 11, 11, 0.1);
+    --accent: #2a78d6;
+    --accent-ink: #ffffff;
+    --critical: #d03b3b;
+    --warning: #fab219;
+
+    /* Validated categorical palette, fixed order (see lib/categories.ts). */
+    --series-1: #2a78d6;
+    --series-2: #eb6834;
+    --series-3: #1baf7a;
+    --series-4: #eda100;
+    --series-5: #e87ba4;
+    --series-6: #008300;
+    --series-7: #4a3aa7;
+    --series-8: #e34948;
+    /* Neutrals: context, never a series hue. Darkest to lightest = most to least specific. */
+    --neutral-other: #a3a29c;
+    --neutral-system: #c9c8c0;
+    --neutral-free: #ebeae4;
+
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-size: 14px;
+    color: var(--text-primary);
+    background: var(--page);
+    -webkit-font-smoothing: antialiased;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --page: #0d0d0d;
+      --surface-1: #1a1a19;
+      --sidebar: #141413;
+      --text-primary: #ffffff;
+      --text-secondary: #c3c2b7;
+      --text-muted: #898781;
+      --gridline: #2c2c2a;
+      --baseline: #383835;
+      --border: rgba(255, 255, 255, 0.1);
+      --accent: #3987e5;
+      --series-1: #3987e5;
+      --series-2: #d95926;
+      --series-3: #199e70;
+      --series-4: #c98500;
+      --series-5: #d55181;
+      --series-6: #008300;
+      --series-7: #9085e9;
+      --series-8: #e66767;
+      --neutral-other: #77766f;
+      --neutral-system: #4d4c48;
+      --neutral-free: #2c2c2a;
+    }
+  }
+  :global(body) {
+    margin: 0;
+    background: var(--page);
+    user-select: none;
+    -webkit-user-select: none;
+    cursor: default;
+  }
+  :global(button) {
+    font: inherit;
+    cursor: pointer;
+  }
+  .app {
+    display: grid;
+    grid-template-columns: 180px 1fr;
+    height: 100vh;
+  }
+  nav {
+    background: var(--sidebar);
+    border-right: 1px solid var(--border);
+    padding: 20px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .brand {
+    font-weight: 700;
+    font-size: 15px;
+    padding: 0 10px 16px;
+  }
+  nav a {
+    color: var(--text-secondary);
+    text-decoration: none;
+    padding: 6px 10px;
+    border-radius: 6px;
+  }
+  nav a:hover {
+    background: var(--border);
+  }
+  nav a.active {
+    background: var(--accent);
+    color: var(--accent-ink);
+  }
+  main {
+    overflow: auto;
+    min-width: 0;
+  }
+</style>

@@ -8,5 +8,22 @@ export function formatBytes(bytes: number): string {
     value /= 1000;
     unit++;
   }
-  return `${value.toFixed(unit >= 3 ? 1 : 0)} ${UNITS[unit]}`;
+  const digits = unit >= 3 ? (value < 10 ? 2 : 1) : 0;
+  return `${value.toFixed(digits)} ${UNITS[unit]}`;
+}
+
+export function formatCount(n: number): string {
+  return new Intl.NumberFormat(undefined, { notation: n >= 100_000 ? "compact" : "standard" }).format(n);
+}
+
+/** "3 days ago", "2 months ago" from seconds since the epoch. */
+export function formatAgo(epochSecs: number, now = Date.now() / 1000): string {
+  const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+  const d = epochSecs - now;
+  const abs = Math.abs(d);
+  if (abs < 3600) return rtf.format(Math.round(d / 60), "minute");
+  if (abs < 86400) return rtf.format(Math.round(d / 3600), "hour");
+  if (abs < 86400 * 45) return rtf.format(Math.round(d / 86400), "day");
+  if (abs < 86400 * 365) return rtf.format(Math.round(d / (86400 * 30)), "month");
+  return rtf.format(Math.round(d / (86400 * 365)), "year");
 }

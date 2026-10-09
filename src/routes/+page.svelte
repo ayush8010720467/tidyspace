@@ -1,148 +1,172 @@
 <script lang="ts">
-  import { onMount } from "svelte";
-  import { volumeInfo, type VolumeInfo } from "$lib/api";
-  import { formatBytes } from "$lib/format";
+  import { openFullDiskAccess } from "$lib/api";
+  import { CATEGORIES } from "$lib/categories";
+  import { formatAgo, formatBytes, formatCount } from "$lib/format";
+  import { scan } from "$lib/scan.svelte";
+  import CapacityBar from "$lib/components/CapacityBar.svelte";
+  import CategoryBars from "$lib/components/CategoryBars.svelte";
+  import ScanButton from "$lib/components/ScanButton.svelte";
+  import ScanProgress from "$lib/components/ScanProgress.svelte";
+  import StatTile from "$lib/components/StatTile.svelte";
 
-  let volume = $state<VolumeInfo | null>(null);
-  let error = $state<string | null>(null);
+  let volume = $derived(scan.volume);
+  let summary = $derived(scan.summary);
+  let free = $derived(volume ? Math.max(0, volume.total - volume.used) : 0);
 
-  const RADIUS = 70;
-  const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
-  let usedFraction = $derived(volume ? volume.used / volume.total : 0);
+  let byCategory = $derived(
+    CATEGORIES.map((c) => {
+      const t = summary?.categories.find((x) => x.category === c.key);
+      return { key: c.key, label: c.label, color: c.color, bytes: t?.bytes ?? 0, files: t?.files ?? 0 };
+    }),
+  );
 
-  onMount(async () => {
-    try {
-      volume = await volumeInfo();
-    } catch (e) {
-      error = String(e);
-    }
+  // Whole-disk composition: what we scanned by category, then what we didn't
+  // (macOS, system data, other users), then free space.
+  let segments = $derived.by(() => {
+    if (!volume) return [];
+    const scanned = summary?.totalBytes ?? 0;
+    const system = Math.max(0, volume.used - scanned);
+    return [
+      ...(summary ? byCategory : []),
+      {
+        key: "system",
+        label: summary ? "macOS & system data" : "Used",
+        color: "var(--neutral-system)",
+        bytes: system,
+      },
+      { key: "free", label: "Free", color: "var(--neutral-free)", bytes: free },
+    ];
   });
 </script>
 
-<main>
-  <h1>Storage</h1>
+<div class="page">
+  <header>
+    <div>
+      <h1>Storage</h1>
+      {#if summary}
+        <p class="sub">Last scanned {formatAgo(summary.finishedAt)} · {formatCount(summary.files)} files</p>
+      {/if}
+    </div>
+    <ScanButton />
+  </header>
 
-  {#if error}
-    <p class="error">Couldn't read disk info: {error}</p>
-  {:else if volume}
-    <section class="overview">
-      <svg viewBox="0 0 180 180" class="ring" role="img" aria-label="{Math.round(usedFraction * 100)}% used">
-        <circle cx="90" cy="90" r={RADIUS} class="track" />
-        <circle
-          cx="90"
-          cy="90"
-          r={RADIUS}
-          class="used"
-          stroke-dasharray={CIRCUMFERENCE}
-          stroke-dashoffset={CIRCUMFERENCE * (1 - usedFraction)}
-        />
-        <text x="90" y="86" class="big">{formatBytes(volume.available)}</text>
-        <text x="90" y="108" class="small">available</text>
-      </svg>
-
-      <dl>
-        <div><dt>Used</dt><dd>{formatBytes(volume.used)}</dd></div>
-        <div><dt>Available</dt><dd>{formatBytes(volume.available)}</dd></div>
-        <div><dt>Total</dt><dd>{formatBytes(volume.total)}</dd></div>
-      </dl>
-    </section>
-  {:else}
-    <p class="muted">Reading disk…</p>
+  {#if scan.error}
+    <p class="error">{scan.error}</p>
   {/if}
-</main>
+
+  {#if volume}
+    <section class="kpis">
+      <StatTile hero label="Available" value={formatBytes(volume.available + volume.purgeable)} />
+      <StatTile label="Used" value={formatBytes(volume.used)} note="of {formatBytes(volume.total)}" />
+      <StatTile
+        label="macOS can free on its own"
+        value={formatBytes(volume.purgeable)}
+        note="snapshots & evictable iCloud files"
+      />
+      {#if summary}
+        <StatTile label="In your files & apps" value={formatBytes(summary.totalBytes)} />
+      {/if}
+    </section>
+
+    <section class="card">
+      <h2>What's using your disk</h2>
+      <CapacityBar {segments} total={volume.total} />
+    </section>
+  {/if}
+
+  <ScanProgress />
+
+  {#if summary}
+    {#if summary.denied > 0}
+      <div class="notice">
+        <span>
+          {formatCount(summary.denied)} folders couldn't be read, so some space is counted as system data.
+          Grant Full Disk Access for a complete picture.
+        </span>
+        <button onclick={() => openFullDiskAccess()}>Open Settings</button>
+      </div>
+    {/if}
+
+    <section class="card">
+      <h2>By category</h2>
+      <CategoryBars rows={byCategory} />
+    </section>
+  {:else if !scan.running}
+    <section class="card empty">
+      <h2>See what's taking up space</h2>
+      <p>
+        TidySpace scans your home folder and Applications in about a minute. Nothing leaves your Mac.
+      </p>
+      <ScanButton />
+    </section>
+  {/if}
+</div>
 
 <style>
-  :root {
-    --bg: #f7f7f8;
-    --fg: #16161a;
-    --muted: #6b6b76;
-    --track: #e3e3e8;
-    --accent: #3b6cf6;
-    --danger: #c0392b;
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
-    color: var(--fg);
-    background: var(--bg);
-    -webkit-font-smoothing: antialiased;
+  .page {
+    padding: 28px 32px 40px;
+    display: grid;
+    gap: 20px;
+    max-width: 1080px;
   }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #1c1c1f;
-      --fg: #ececf1;
-      --muted: #9a9aa6;
-      --track: #34343a;
-      --accent: #6b8fff;
-      --danger: #ff6b5b;
-    }
-  }
-  :global(body) {
-    margin: 0;
-    background: var(--bg);
-  }
-  main {
-    padding: 32px 40px;
+  header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
   }
   h1 {
     font-size: 22px;
     font-weight: 600;
-    margin: 0 0 24px;
-  }
-  .overview {
-    display: flex;
-    align-items: center;
-    gap: 48px;
-  }
-  .ring {
-    width: 200px;
-    height: 200px;
-  }
-  .ring circle {
-    fill: none;
-    stroke-width: 16;
-  }
-  .track {
-    stroke: var(--track);
-  }
-  .used {
-    stroke: var(--accent);
-    stroke-linecap: round;
-    transform: rotate(-90deg);
-    transform-origin: 50% 50%;
-    transition: stroke-dashoffset 0.6s ease;
-  }
-  .big {
-    font-size: 20px;
-    font-weight: 600;
-    text-anchor: middle;
-    fill: var(--fg);
-  }
-  .small {
-    font-size: 12px;
-    text-anchor: middle;
-    fill: var(--muted);
-  }
-  dl {
     margin: 0;
-    display: grid;
-    gap: 12px;
   }
-  dl div {
+  h2 {
+    font-size: 14px;
+    font-weight: 600;
+    margin: 0 0 14px;
+  }
+  .sub {
+    margin: 4px 0 0;
+    color: var(--text-muted);
+    font-size: 13px;
+  }
+  .kpis {
+    display: grid;
+    grid-template-columns: 1.4fr repeat(3, 1fr);
+    gap: 24px;
+    align-items: end;
+  }
+  .card {
+    background: var(--surface-1);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 18px 20px;
+  }
+  .empty p {
+    color: var(--text-secondary);
+    margin: 0 0 16px;
+  }
+  .notice {
     display: flex;
     gap: 16px;
+    align-items: center;
     justify-content: space-between;
-    min-width: 200px;
+    font-size: 13px;
+    color: var(--text-secondary);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--warning);
+    border-radius: 8px;
+    padding: 10px 14px;
+    background: var(--surface-1);
   }
-  dt {
-    color: var(--muted);
-  }
-  dd {
-    margin: 0;
-    font-variant-numeric: tabular-nums;
-    font-weight: 500;
-  }
-  .muted {
-    color: var(--muted);
+  .notice button {
+    border: 1px solid var(--border);
+    background: transparent;
+    color: var(--text-primary);
+    border-radius: 6px;
+    padding: 4px 10px;
+    white-space: nowrap;
   }
   .error {
-    color: var(--danger);
+    color: var(--critical);
   }
 </style>

@@ -3,9 +3,15 @@
 //! Pure Rust and UI-agnostic. Everything OS-specific goes through
 //! [`platform::PlatformApi`] so the scanner, rules and memory model stay testable.
 
+pub mod category;
+pub mod index;
 pub mod platform;
+pub mod scanner;
 
+pub use category::{Category, Classifier};
+pub use index::{DirListing, Index, Node, NodeKind, ScanSummary};
 pub use platform::{current, PlatformApi, VolumeInfo};
+pub use scanner::{Progress, ScanOptions};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
