@@ -123,6 +123,11 @@ pub trait PlatformApi: Send + Sync {
         None
     }
 
+    /// Camera and microphone activity right now. Cheap; polled every 2 s.
+    fn sensors(&self) -> crate::privacy::SensorReading {
+        Default::default()
+    }
+
     /// Whether this app was granted Full Disk Access (unknown counts as granted).
     fn has_full_disk_access(&self) -> bool {
         true

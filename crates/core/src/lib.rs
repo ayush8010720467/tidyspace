@@ -11,6 +11,7 @@ pub mod index;
 pub mod memory;
 pub mod network;
 pub mod platform;
+pub mod privacy;
 pub mod rules;
 pub mod safety;
 pub mod scanner;

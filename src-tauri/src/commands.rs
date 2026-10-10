@@ -12,6 +12,7 @@ use tidyspace_core::network::{
     interface_kind, parse_nettop_apps, parse_nettop_connections, AppResolver, AppTraffic, Connection, RateMeter,
     TrafficPoint, TrafficSampler,
 };
+use tidyspace_core::privacy::{self as privacy, Grant, PermissionEvent, RawGrant, SensorReading, SensorSession, SensorUse};
 use tidyspace_core::rules::Rule;
 use tidyspace_core::startup::LaunchItem;
 use tidyspace_core::Settings;
@@ -39,6 +40,10 @@ pub struct AppState {
     pub pending_scan: AtomicBool,
     /// Live network view (only sampled while the Network page asks).
     pub net_live: Mutex<LiveNet>,
+    /// Latest TCC grants (refreshed every minute when Full Disk Access is on).
+    pub grants: Mutex<Option<Vec<RawGrant>>>,
+    /// Latest camera/microphone reading and who's using them.
+    pub sensors_now: Mutex<(SensorReading, Vec<SensorUse>)>,
 }
 
 #[derive(Default)]
@@ -209,13 +214,14 @@ pub fn launch_items() -> Vec<LaunchItem> {
     tidyspace_core::startup::launch_items(&scanner::home_dir(), &running)
 }
 
-/// System Settings → Privacy & Security → Camera / Microphone.
+/// System Settings → Privacy & Security → a pane. Only known panes are accepted.
 #[tauri::command]
 pub fn open_privacy_settings(pane: String) -> Result<(), String> {
     let anchor = match pane.as_str() {
         "camera" => "Privacy_Camera",
         "microphone" => "Privacy_Microphone",
-        _ => return Err("Unknown settings pane".into()),
+        "location" => "Privacy_LocationServices",
+        other => privacy::SERVICES.iter().map(|s| s.anchor).find(|a| *a == other).ok_or("Unknown settings pane")?,
     };
     std::process::Command::new("/usr/bin/open")
         .arg(format!("x-apple.systempreferences:com.apple.preference.security?{anchor}"))
@@ -311,6 +317,94 @@ pub fn network_connections(app_key: String) -> Vec<Connection> {
         .filter(|(pid, name, _)| resolver.resolve(platform, *pid, name).key == app_key)
         .map(|(_, _, c)| c)
         .collect()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GrantRow {
+    #[serde(flatten)]
+    pub grant: Grant,
+    /// Last time this app used the camera/microphone, when this is one of those.
+    pub last_used: Option<i64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventRow {
+    #[serde(flatten)]
+    pub event: PermissionEvent,
+    pub service_label: String,
+    pub app_name: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivacyOverview {
+    /// TCC can be read (Full Disk Access granted).
+    pub full_access: bool,
+    pub grants: Vec<GrantRow>,
+    pub events: Vec<EventRow>,
+    pub camera_on: bool,
+    pub mic_on: bool,
+    /// macOS lets TidySpace see the cameras (needs camera access).
+    pub cameras_visible: bool,
+    pub in_use: Vec<SensorUse>,
+}
+
+#[tauri::command(async)]
+pub fn privacy_overview(state: State<AppState>) -> Result<PrivacyOverview, String> {
+    let platform = tidyspace_core::current();
+    let raw = privacy::read_all_grants(&scanner::home_dir());
+    let full_access = raw.is_some();
+    let raw = raw.unwrap_or_default();
+    let grants = privacy::present(&raw, platform);
+    let idx = state.reader.lock().unwrap();
+    let key_for = |client: &str| platform.app_path_for_bundle_id(client).map(|p| p.to_string_lossy().into_owned());
+    let rows = grants
+        .into_iter()
+        .map(|g| {
+            let sensor = match g.service.as_str() {
+                "kTCCServiceCamera" => Some(privacy::Sensor::Camera),
+                "kTCCServiceMicrophone" => Some(privacy::Sensor::Microphone),
+                _ => None,
+            };
+            let last_used = sensor.and_then(|s| key_for(&g.client).and_then(|k| idx.last_sensor_use(&k, s).ok().flatten()));
+            GrantRow { grant: g, last_used }
+        })
+        .collect();
+    let names: std::collections::HashMap<&str, String> =
+        raw.iter().map(|g| (g.client.as_str(), privacy::present(std::slice::from_ref(g), platform)[0].app_name.clone())).collect();
+    let events = idx
+        .permission_events(50)
+        .map_err(err)?
+        .into_iter()
+        .map(|e| EventRow {
+            service_label: privacy::service_info(&e.service).map_or_else(|| e.service.trim_start_matches("kTCCService").to_string(), |s| s.label.to_string()),
+            app_name: names.get(e.client.as_str()).cloned().unwrap_or_else(|| e.client.clone()),
+            event: e,
+        })
+        .collect();
+    let (reading, in_use) = state.sensors_now.lock().unwrap().clone();
+    Ok(PrivacyOverview {
+        full_access,
+        grants: rows,
+        events,
+        camera_on: reading.camera_on,
+        mic_on: reading.mic_on,
+        cameras_visible: reading.cameras_visible > 0,
+        in_use,
+    })
+}
+
+#[tauri::command(async)]
+pub fn sensor_history(state: State<AppState>, from: i64, to: i64) -> Result<Vec<SensorSession>, String> {
+    state.reader.lock().unwrap().sensor_sessions(from, to).map_err(err)
+}
+
+/// Revokes one app's permission with `tccutil`. Returns whether it's confirmed gone.
+#[tauri::command(async)]
+pub fn revoke_permission(service: String, client: String) -> Result<bool, String> {
+    privacy::revoke(&service, &client, &scanner::home_dir())
 }
 
 /// Battery, startup disk and display readings (takes about half a second).

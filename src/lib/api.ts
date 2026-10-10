@@ -284,6 +284,52 @@ export interface Connection {
   bytesOut: number;
 }
 
+export type Sensor = "camera" | "microphone";
+
+export interface SensorUse {
+  sensor: Sensor;
+  appKey: string;
+  appName: string;
+  exact: boolean;
+}
+
+export interface SensorSession extends SensorUse {
+  startedAt: number;
+  endedAt: number | null;
+}
+
+export interface GrantRow {
+  service: string;
+  serviceLabel: string;
+  anchor: string;
+  client: string;
+  appName: string;
+  status: "allowed" | "denied" | "limited" | "unknown";
+  changedAt: number;
+  canRevoke: boolean;
+  lastUsed: number | null;
+}
+
+export interface EventRow {
+  at: number;
+  service: string;
+  client: string;
+  change: "granted" | "revoked" | "denied" | "limited";
+  imported: boolean;
+  serviceLabel: string;
+  appName: string;
+}
+
+export interface PrivacyOverview {
+  fullAccess: boolean;
+  grants: GrantRow[];
+  events: EventRow[];
+  cameraOn: boolean;
+  micOn: boolean;
+  camerasVisible: boolean;
+  inUse: SensorUse[];
+}
+
 export type ScanEvent =
   | { kind: "progress"; files: number; dirs: number; bytes: number; current: string }
   | { kind: "done"; summary: ScanSummary | null }
@@ -312,7 +358,10 @@ export const setSettings = (settings: Settings) => invoke<void>("set_settings", 
 export const fullDiskAccess = () => invoke<boolean>("full_disk_access");
 export const takePendingScan = () => invoke<boolean>("take_pending_scan");
 export const hardwareReport = () => invoke<HardwareReport>("hardware_report");
-export const openPrivacySettings = (pane: "camera" | "microphone") => invoke<void>("open_privacy_settings", { pane });
+export const openPrivacySettings = (pane: string) => invoke<void>("open_privacy_settings", { pane });
+export const privacyOverview = () => invoke<PrivacyOverview>("privacy_overview");
+export const sensorHistory = (from: number, to: number) => invoke<SensorSession[]>("sensor_history", { from, to });
+export const revokePermission = (service: string, client: string) => invoke<boolean>("revoke_permission", { service, client });
 export const networkLive = (withApps: boolean) => invoke<NetworkLive>("network_live", { withApps });
 export const networkHistory = (from: number, to: number, bucket: number) =>
   invoke<NetworkHistory>("network_history", { from, to, bucket });

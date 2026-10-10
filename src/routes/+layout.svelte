@@ -16,6 +16,7 @@
     { href: "/duplicates", label: "Duplicates" },
     { href: "/memory", label: "Memory" },
     { href: "/network", label: "Network" },
+    { href: "/privacy", label: "Privacy" },
     { href: "/hardware", label: "Hardware check" },
     { href: "/settings", label: "Settings" },
   ];
@@ -90,6 +91,12 @@
     --neutral-other: #a3a29c;
     --neutral-system: #c9c8c0;
     --neutral-free: #ebeae4;
+    /* Sequential (one hue, light to dark = less to more), from the validated blue ramp. */
+    --seq-1: #cde2fb;
+    --seq-2: #9ec5f4;
+    --seq-3: #5598e7;
+    --seq-4: #256abf;
+    --seq-5: #104281;
 
     font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
     font-size: 14px;
@@ -121,6 +128,12 @@
       --neutral-other: #77766f;
       --neutral-system: #4d4c48;
       --neutral-free: #2c2c2a;
+      /* On a dark surface "more" reads as brighter. */
+      --seq-1: #184f95;
+      --seq-2: #256abf;
+      --seq-3: #3987e5;
+      --seq-4: #6da7ec;
+      --seq-5: #b7d3f6;
     }
   }
   :global(body) {

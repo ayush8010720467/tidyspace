@@ -26,6 +26,8 @@ pub fn run() {
                 sampler: Mutex::new(Default::default()),
                 pending_scan: AtomicBool::new(false),
                 net_live: Mutex::new(Default::default()),
+                grants: Mutex::new(None),
+                sensors_now: Mutex::new(Default::default()),
             });
             shell::create_tray(app.handle())?;
             if background {
@@ -74,6 +76,9 @@ pub fn run() {
             commands::network_live,
             commands::network_history,
             commands::network_connections,
+            commands::privacy_overview,
+            commands::sensor_history,
+            commands::revoke_permission,
         ])
         .build(tauri::generate_context!())
         .expect("error while building TidySpace");

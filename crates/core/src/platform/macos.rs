@@ -294,6 +294,10 @@ impl PlatformApi for MacOs {
         out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
+    fn sensors(&self) -> crate::privacy::SensorReading {
+        sensors::read()
+    }
+
     fn has_full_disk_access(&self) -> bool {
         // The privacy database is readable only with Full Disk Access. Opening it reads
         // nothing; it's the standard probe.
@@ -562,6 +566,101 @@ fn parse_entry<'a>(r: &mut Reader<'a>) -> Option<DirEntry<'a>> {
         _ => EntryKind::Other,
     };
     Some(DirEntry { name, kind, dev, ino, nlink, alloc, size, mtime, atime, mount_point })
+}
+
+/// Camera (CoreMediaIO) and microphone (CoreAudio) activity. Querying these needs no
+/// permission for the microphone; macOS hides cameras from apps without camera access.
+mod sensors {
+    use crate::privacy::SensorReading;
+    use std::ffi::c_void;
+
+    const fn fourcc(b: &[u8; 4]) -> u32 {
+        u32::from_be_bytes(*b)
+    }
+    const SYSTEM_OBJECT: u32 = 1;
+    const SCOPE_GLOBAL: u32 = fourcc(b"glob");
+
+    #[repr(C)]
+    struct Address {
+        selector: u32,
+        scope: u32,
+        element: u32,
+    }
+    const fn addr(selector: &[u8; 4]) -> Address {
+        Address { selector: fourcc(selector), scope: SCOPE_GLOBAL, element: 0 }
+    }
+
+    #[link(name = "CoreAudio", kind = "framework")]
+    extern "C" {
+        fn AudioObjectGetPropertyDataSize(obj: u32, a: *const Address, qs: u32, q: *const c_void, size: *mut u32) -> i32;
+        fn AudioObjectGetPropertyData(obj: u32, a: *const Address, qs: u32, q: *const c_void, size: *mut u32, out: *mut c_void) -> i32;
+    }
+    #[link(name = "CoreMediaIO", kind = "framework")]
+    extern "C" {
+        fn CMIOObjectGetPropertyDataSize(obj: u32, a: *const Address, qs: u32, q: *const c_void, size: *mut u32) -> i32;
+        fn CMIOObjectGetPropertyData(obj: u32, a: *const Address, qs: u32, q: *const c_void, size: u32, used: *mut u32, out: *mut c_void) -> i32;
+    }
+
+    fn audio_u32(obj: u32, sel: &[u8; 4]) -> Option<u32> {
+        let mut v = 0u32;
+        let mut size = 4u32;
+        // SAFETY: v is a valid 4-byte out-buffer.
+        (unsafe { AudioObjectGetPropertyData(obj, &addr(sel), 0, std::ptr::null(), &mut size, (&mut v as *mut u32).cast()) } == 0)
+            .then_some(v)
+    }
+
+    fn audio_list(obj: u32, sel: &[u8; 4]) -> Vec<u32> {
+        let a = addr(sel);
+        let mut size = 0u32;
+        // SAFETY: size query, then a buffer of that many u32s.
+        if unsafe { AudioObjectGetPropertyDataSize(obj, &a, 0, std::ptr::null(), &mut size) } != 0 {
+            return Vec::new();
+        }
+        let mut v = vec![0u32; size as usize / 4];
+        if unsafe { AudioObjectGetPropertyData(obj, &a, 0, std::ptr::null(), &mut size, v.as_mut_ptr().cast()) } != 0 {
+            return Vec::new();
+        }
+        v.truncate(size as usize / 4);
+        v
+    }
+
+    pub fn read() -> SensorReading {
+        // Microphone: per-process input (macOS 14.2+), else "the default input is running".
+        let processes = audio_list(SYSTEM_OBJECT, b"prs#");
+        let (mic_on, mic_pids) = if !processes.is_empty() {
+            let pids: Vec<i32> = processes
+                .iter()
+                .filter(|p| audio_u32(**p, b"piri") == Some(1))
+                .filter_map(|p| audio_u32(*p, b"ppid").map(|v| v as i32))
+                .collect();
+            (!pids.is_empty(), Some(pids))
+        } else {
+            let running = audio_u32(SYSTEM_OBJECT, b"dIn ").and_then(|dev| audio_u32(dev, b"gone")) == Some(1);
+            (running, None)
+        };
+
+        // Camera: any device "running somewhere".
+        let a = addr(b"dev#");
+        let mut size = 0u32;
+        let mut cams = Vec::new();
+        // SAFETY: size query, then a buffer of that many device ids.
+        if unsafe { CMIOObjectGetPropertyDataSize(SYSTEM_OBJECT, &a, 0, std::ptr::null(), &mut size) } == 0 && size > 0 {
+            cams = vec![0u32; size as usize / 4];
+            let mut used = 0u32;
+            if unsafe { CMIOObjectGetPropertyData(SYSTEM_OBJECT, &a, 0, std::ptr::null(), size, &mut used, cams.as_mut_ptr().cast()) } != 0 {
+                cams.clear();
+            }
+            cams.truncate(used as usize / 4);
+        }
+        let camera_on = cams.iter().any(|d| {
+            let mut v = 0u32;
+            let mut used = 0u32;
+            // SAFETY: v is a valid 4-byte out-buffer.
+            let rc = unsafe { CMIOObjectGetPropertyData(*d, &addr(b"gone"), 0, std::ptr::null(), 4, &mut used, (&mut v as *mut u32).cast()) };
+            rc == 0 && v != 0
+        });
+        SensorReading { cameras_visible: cams.len(), camera_on, mic_on, mic_pids }
+    }
 }
 
 mod hardware {
@@ -938,6 +1037,13 @@ mod tests {
         assert!(apps.lines().count() > 3, "{apps}");
         assert!(MacOs.process_path(std::process::id() as i32).is_some());
         assert_eq!(MacOs.responsible_pid(std::process::id() as i32).filter(|p| *p <= 1), None);
+    }
+
+    #[test]
+    fn sensors_read_without_prompts() {
+        let r = MacOs.sensors();
+        // The machine may or may not be in a call; the per-process list must exist on 14.2+.
+        assert!(r.mic_pids.is_some() || !r.mic_on, "{r:?}");
     }
 
     #[test]

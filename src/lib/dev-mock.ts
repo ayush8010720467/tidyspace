@@ -217,6 +217,56 @@ export function installDevMock() {
           { protocol: "TCP", local: "192.168.1.18:61588", remote: "142.250.183.14:443", state: "Established", bytesIn: 120000, bytesOut: 9000 },
           { protocol: "UDP", local: "192.168.1.18:51000", remote: "142.250.183.14:443", state: "", bytesIn: 900000, bytesOut: 30000 },
         ];
+      case "privacy_overview": {
+        const g = (service: string, serviceLabel: string, anchor: string, client: string, appName: string, status: string, daysAgo: number, lastUsed: number | null = null) => ({
+          service, serviceLabel, anchor, client, appName, status, changedAt: now - daysAgo * day, canRevoke: !client.startsWith("/"), lastUsed,
+        });
+        return {
+          fullAccess: true,
+          cameraOn: true,
+          micOn: true,
+          camerasVisible: true,
+          inUse: [
+            { sensor: "camera", appKey: "/Applications/zoom.us.app", appName: "zoom.us", exact: false },
+            { sensor: "microphone", appKey: "/Applications/zoom.us.app", appName: "zoom.us", exact: true },
+          ],
+          grants: [
+            g("kTCCServiceCamera", "Camera", "Privacy_Camera", "us.zoom.xos", "zoom.us", "allowed", 210, now - 30),
+            g("kTCCServiceCamera", "Camera", "Privacy_Camera", "com.google.Chrome", "Google Chrome", "allowed", 400, now - 3 * day),
+            g("kTCCServiceCamera", "Camera", "Privacy_Camera", "com.tinyspeck.slackmacgap", "Slack", "denied", 90),
+            g("kTCCServiceMicrophone", "Microphone", "Privacy_Microphone", "us.zoom.xos", "zoom.us", "allowed", 210, now - 30),
+            g("kTCCServiceMicrophone", "Microphone", "Privacy_Microphone", "com.apple.VoiceMemos", "Voice Memos", "allowed", 30, now - 2 * day),
+            g("kTCCServiceScreenCapture", "Screen & system audio recording", "Privacy_ScreenCapture", "us.zoom.xos", "zoom.us", "allowed", 200),
+            g("kTCCServiceScreenCapture", "Screen & system audio recording", "Privacy_ScreenCapture", "com.obsproject.obs-studio", "OBS", "allowed", 700),
+            g("kTCCServiceAccessibility", "Accessibility (control your Mac)", "Privacy_Accessibility", "com.raycast.macos", "Raycast", "allowed", 300),
+            g("kTCCServiceSystemPolicyAllFiles", "Full Disk Access", "Privacy_AllFiles", "si.tidyspace.app", "TidySpace", "allowed", 1),
+            g("kTCCServiceSystemPolicyAllFiles", "Full Disk Access", "Privacy_AllFiles", "/usr/local/bin/backup", "backup", "allowed", 500),
+            g("kTCCServiceSystemPolicyDownloadsFolder", "Downloads folder", "Privacy_FilesAndFolders", "com.google.Chrome", "Google Chrome", "allowed", 380),
+          ],
+          events: [
+            { at: now - 2 * 3600, service: "kTCCServiceScreenCapture", client: "us.zoom.xos", change: "granted", imported: false, serviceLabel: "Screen & system audio recording", appName: "zoom.us" },
+            { at: now - 5 * day, service: "kTCCServiceCamera", client: "com.tinyspeck.slackmacgap", change: "revoked", imported: false, serviceLabel: "Camera", appName: "Slack" },
+            { at: now - 30 * day, service: "kTCCServiceMicrophone", client: "com.apple.VoiceMemos", change: "granted", imported: true, serviceLabel: "Microphone", appName: "Voice Memos" },
+          ],
+        };
+      }
+      case "sensor_history": {
+        const sessions = [];
+        for (let d = 0; d < 7; d++) {
+          for (const [h, len, app, key] of [[10, 45, "zoom.us", "/Applications/zoom.us.app"], [15, 30, "Google Chrome", "/Applications/Google Chrome.app"], [21, 10, "Voice Memos", "/System/Applications/VoiceMemos.app"]] as const) {
+            if ((d + h) % 3 === 0) continue;
+            const start = new Date(); start.setDate(start.getDate() - d); start.setHours(h, (d * 7) % 50, 0, 0);
+            const t = start.getTime() / 1000;
+            if (t > now) continue;
+            if (app !== "Voice Memos") sessions.push({ sensor: "camera", appKey: key, appName: app, exact: false, startedAt: t, endedAt: t + len * 60 });
+            sessions.push({ sensor: "microphone", appKey: key, appName: app, exact: true, startedAt: t, endedAt: t + len * 60 });
+          }
+        }
+        sessions.push({ sensor: "camera", appKey: "/Applications/zoom.us.app", appName: "zoom.us", exact: false, startedAt: now - 1200, endedAt: null });
+        return sessions;
+      }
+      case "revoke_permission":
+        return true;
       case "hardware_report":
         return {
           battery: { cycleCount: 886, designCycles: 1000, maxCapacityMah: 5192, designCapacityMah: 7336, healthPercent: 70.8, condition: "Check Battery", chargePercent: 76, temperatureC: 31.1, isCharging: false, onPower: false, adapterWatts: null, permanentFailure: false },

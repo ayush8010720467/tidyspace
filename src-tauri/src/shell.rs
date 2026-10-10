@@ -10,7 +10,8 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, WebviewWindowBuilder, Wry};
 use tidyspace_core::memory::Pressure;
-use tidyspace_core::network::{parse_nettop_apps, AppTraffic, TrafficSampler};
+use tidyspace_core::network::{identify, parse_nettop_apps, AppTraffic, TrafficSampler};
+use tidyspace_core::privacy::{self, SensorUse, SensorWatcher};
 
 const TRAY_ID: &str = "main";
 
@@ -117,9 +118,11 @@ fn format_gb(bytes: u64) -> String {
 }
 
 /// Background work on a 1 s tick. Every job is cheap; the expensive ones run rarely:
+/// - 2 s: camera/microphone sessions
 /// - 3 s: which app is in front (for "not used lately")
 /// - 30 s: menu bar text
-/// - 60 s: per-app network traffic into hourly history (one `nettop`, ~70 ms)
+/// - 60 s: per-app network traffic into hourly history (one `nettop`, ~70 ms);
+///   permission changes from TCC (needs Full Disk Access)
 /// - daily: prune history past the retention setting
 pub fn spawn_monitor(app: AppHandle) {
     std::thread::Builder::new()
@@ -127,6 +130,10 @@ pub fn spawn_monitor(app: AppHandle) {
         .spawn(move || {
             let platform = tidyspace_core::current();
             let mut traffic = TrafficSampler::default();
+            let mut sensors = SensorWatcher::default();
+            if let Ok(idx) = app.state::<AppState>().reader.lock() {
+                let _ = idx.close_stale_sessions(tidyspace_core::index_now());
+            }
             // Deltas that couldn't be saved (database busy during a scan) wait for the next try.
             let mut unsaved: Vec<AppTraffic> = Vec::new();
             let mut tick: u64 = 0;
@@ -136,8 +143,35 @@ pub fn spawn_monitor(app: AppHandle) {
                 let now = tidyspace_core::index_now();
                 let state = app.state::<AppState>();
 
+                if tick.is_multiple_of(2) {
+                    let reading = platform.sensors();
+                    let candidates = if reading.camera_on { camera_candidates(platform, &state) } else { Vec::new() };
+                    let (started, ended) = sensors.update(&reading, platform, &candidates, now);
+                    if !started.is_empty() || !ended.is_empty() {
+                        if let Ok(idx) = state.reader.lock() {
+                            for u in &started {
+                                let _ = idx.sensor_started(u, now);
+                            }
+                            for (u, _) in &ended {
+                                let _ = idx.sensor_ended(u, now);
+                            }
+                        }
+                    }
+                    let mut slot = state.sensors_now.lock().unwrap();
+                    let mut in_use: Vec<SensorUse> = slot.1.iter().filter(|u| !ended.iter().any(|(e, _)| e == *u)).cloned().collect();
+                    in_use.extend(started);
+                    *slot = (reading, in_use);
+                }
                 if tick.is_multiple_of(3) {
                     state.sampler.lock().unwrap().note_frontmost(platform, now);
+                }
+                if tick == 3 || tick.is_multiple_of(60) {
+                    if let Some(raw) = privacy::read_all_grants(&tidyspace_core::scanner::home_dir()) {
+                        if let Ok(mut idx) = state.reader.lock() {
+                            let _ = idx.sync_permissions(&raw, now);
+                        }
+                        *state.grants.lock().unwrap() = Some(raw);
+                    }
                 }
                 if tick.is_multiple_of(30) {
                     let handle = app.clone();
@@ -158,11 +192,38 @@ pub fn spawn_monitor(app: AppHandle) {
                     if let Ok(idx) = state.reader.lock() {
                         let days = idx.settings().map_or(90, |s| s.history_days);
                         let _ = idx.prune_traffic(now - days * 86_400);
+                        let _ = idx.prune_privacy(now - days * 86_400);
                     }
                 }
             }
         })
         .expect("spawn monitor thread");
+}
+
+/// Apps allowed to use the camera, the frontmost one first: who probably turned it on.
+fn camera_candidates(platform: &dyn tidyspace_core::PlatformApi, state: &AppState) -> Vec<(String, String)> {
+    let grants = state.grants.lock().unwrap().clone().unwrap_or_default();
+    let allowed: Vec<(String, String)> = grants
+        .iter()
+        .filter(|g| g.service == "kTCCServiceCamera" && g.auth_value == 2 && g.client_type == 0)
+        .filter_map(|g| {
+            let path = platform.app_path_for_bundle_id(&g.client)?;
+            let name = path.file_stem()?.to_string_lossy().into_owned();
+            Some((path.to_string_lossy().into_owned(), name))
+        })
+        .collect();
+    let front = platform.frontmost_pid().map(|pid| identify(platform, pid, "").key);
+    // Only apps that are running can be using it.
+    let running: std::collections::HashSet<String> = platform
+        .all_pids()
+        .into_iter()
+        .filter_map(|pid| platform.process_path(pid))
+        .filter_map(|p| tidyspace_core::memory::owning_bundle(&p))
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let mut out: Vec<(String, String)> = allowed.into_iter().filter(|(k, _)| running.contains(k)).collect();
+    out.sort_by_key(|(k, _)| Some(k) != front.as_ref());
+    out
 }
 
 fn merge_traffic(mut into: Vec<AppTraffic>, add: Vec<AppTraffic>) -> Vec<AppTraffic> {
