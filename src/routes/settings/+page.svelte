@@ -1,5 +1,14 @@
 <script lang="ts">
-  import { openFullDiskAccess } from "$lib/api";
+  import { clearHistory, openFullDiskAccess, testNotification } from "$lib/api";
+  import ConfirmDialog from "$lib/components/ConfirmDialog.svelte";
+  import { toasts } from "$lib/toast.svelte";
+
+  let confirmClear = $state(false);
+  const HISTORY = [
+    { days: 30, label: "30 days" },
+    { days: 90, label: "90 days" },
+    { days: 365, label: "1 year" },
+  ];
   import { settings } from "$lib/settings.svelte";
   import Skeleton from "$lib/components/Skeleton.svelte";
 
@@ -40,6 +49,44 @@
         <select value={s.staleDays} onchange={(e) => settings.update({ staleDays: Number(e.currentTarget.value) })}>
           {#each PERIODS as p (p.days)}<option value={p.days}>{p.label}</option>{/each}
         </select>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Notifications</h2>
+      <label class="row">
+        <span>Show notifications <small>Alerts appear even when the TidySpace window is closed.</small></span>
+        <input type="checkbox" checked={s.notifications} onchange={(e) => settings.update({ notifications: e.currentTarget.checked })} />
+      </label>
+      <label class="row" class:off={!s.notifications}>
+        <span>A device TidySpace hasn't seen before is connected</span>
+        <input type="checkbox" disabled={!s.notifications} checked={s.notifyNewDevice} onchange={(e) => settings.update({ notifyNewDevice: e.currentTarget.checked })} />
+      </label>
+      <label class="row" class:off={!s.notifications}>
+        <span>An app is given camera, microphone, screen recording, accessibility or full disk access</span>
+        <input type="checkbox" disabled={!s.notifications} checked={s.notifyPermissionGranted} onchange={(e) => settings.update({ notifyPermissionGranted: e.currentTarget.checked })} />
+      </label>
+      <label class="row" class:off={!s.notifications}>
+        <span>The camera or microphone turns on <small>At most once every 2 minutes per app.</small></span>
+        <input type="checkbox" disabled={!s.notifications} checked={s.notifySensorOn} onchange={(e) => settings.update({ notifySensorOn: e.currentTarget.checked })} />
+      </label>
+      <div class="row">
+        <span>Check that notifications reach you <small>macOS asks once whether TidySpace may show them.</small></span>
+        <button class="btn" disabled={!s.notifications} onclick={() => testNotification()}>Send a test</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>History</h2>
+      <div class="row">
+        <span>Keep network, camera/microphone and device history for <small>Older records are deleted automatically.</small></span>
+        <select value={s.historyDays} onchange={(e) => settings.update({ historyDays: Number(e.currentTarget.value) })}>
+          {#each HISTORY as h (h.days)}<option value={h.days}>{h.label}</option>{/each}
+        </select>
+      </div>
+      <div class="row">
+        <span>Delete recorded history now <small>Scans and cleanup history are kept.</small></span>
+        <button class="btn" onclick={() => (confirmClear = true)}>Clear history…</button>
       </div>
     </section>
 
@@ -107,6 +154,9 @@
   .row + .row {
     border-top: 1px solid var(--gridline);
   }
+  .row.off {
+    opacity: 0.5;
+  }
   .row small {
     display: block;
     color: var(--text-muted);
@@ -155,3 +205,18 @@
     font: inherit;
   }
 </style>
+
+{#if confirmClear}
+  <ConfirmDialog
+    title="Clear recorded history?"
+    confirmLabel="Clear history"
+    oncancel={() => (confirmClear = false)}
+    onconfirm={async () => {
+      await clearHistory();
+      confirmClear = false;
+      toasts.show("History cleared.");
+    }}
+  >
+    <p>Network usage, connections, camera and microphone sessions, and device events are deleted. Devices connected right now stay listed.</p>
+  </ConfirmDialog>
+{/if}

@@ -5,6 +5,7 @@
 
 pub mod category;
 pub mod cleanup;
+pub mod devices;
 pub mod dupes;
 pub mod hardware;
 pub mod index;

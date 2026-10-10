@@ -123,7 +123,7 @@ const dupeReport = {
 };
 (dupeReport as { reclaimable?: number }).reclaimable = dupeReport.groups.reduce((t, g) => t + g.reclaimable, 0);
 
-let mockSettings = { menuBarFreeSpace: true, keepInMenuBar: true, staleDays: 180, onboarded: true };
+let mockSettings = { menuBarFreeSpace: true, keepInMenuBar: true, staleDays: 180, onboarded: true, historyDays: 90, notifications: true, notifyNewDevice: true, notifyPermissionGranted: true, notifySensorOn: true };
 const app = (name: string, gb: number, kind: string, extra: Partial<Record<string, unknown>> = {}) => ({
   key: `/Applications/${name}.app`, name, bundleId: null, kind, memory: gb * GB, cpu: Math.random() * 8, processes: 1,
   started: now - 5 * 3600, lastActive: now - 600, isActive: false, protected: null, idleHeavy: false, pids: [[1, 1]], ...extra,
@@ -323,6 +323,35 @@ export function installDevMock() {
       }
       case "revoke_permission":
         return true;
+      case "devices_overview": {
+        const d = (id: number, kind: string, name: string, details: string, connected: boolean, firstAgoH: number, lastAgoH: number, times: number, builtIn = false, initial = false, vendor: string | null = null) => ({
+          id, kind, key: `${kind}:${id}`, name, vendor, details, builtIn, firstSeen: now - firstAgoH * 3600, lastSeen: now - lastAgoH * 3600, timesConnected: times, connected, initial,
+        });
+        const devices = [
+          d(1, "usb", "SanDisk Ultra", "USB 3 (5 Gb/s)", true, 2, 0, 1, false, false, "SanDisk"),
+          d(2, "storage", "SANDISK", "exFAT, 64 GB", true, 2, 0, 1),
+          d(3, "bluetooth", "boAt Airdopes 311V2", "Headphones · battery 70%", true, 400, 0, 23),
+          d(4, "display", "External display", "2560 × 1440", false, 300, 20, 14),
+          d(5, "power", "Power adapter (87 W)", "Charging", true, 800, 0, 40, false, true),
+          d(6, "network", "iPhone USB", "en7", false, 30, 6, 2),
+          d(7, "usb", "Apple T2 Controller", "USB 2 (480 Mb/s)", true, 900, 0, 1, true, true, "Apple Inc."),
+        ];
+        const ev = (id: number, deviceId: number, agoH: number, event: string) => {
+          const dv = devices.find((x) => x.id === deviceId)!;
+          return { id, deviceId, at: now - agoH * 3600, event, kind: dv.kind, name: dv.name, builtIn: dv.builtIn };
+        };
+        return {
+          devices,
+          events: [
+            ev(1, 1, 2, "attached"), ev(2, 2, 2, "attached"), ev(3, 3, 9, "attached"),
+            ev(4, 4, 22, "attached"), ev(5, 4, 20, "detached"), ev(6, 6, 10, "attached"), ev(7, 6, 6, "detached"),
+            ev(8, 5, 30, "present"), ev(9, 7, 30, "present"),
+          ],
+        };
+      }
+      case "clear_history":
+      case "test_notification":
+        return null;
       case "hardware_report":
         return {
           battery: { cycleCount: 886, designCycles: 1000, maxCapacityMah: 5192, designCapacityMah: 7336, healthPercent: 70.8, condition: "Check Battery", chargePercent: 76, temperatureC: 31.1, isCharging: false, onPower: false, adapterWatts: null, permanentFailure: false },

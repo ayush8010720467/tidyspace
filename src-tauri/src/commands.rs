@@ -12,6 +12,7 @@ use tidyspace_core::network::{
     interface_kind, parse_nettop_apps, parse_nettop_connections, AppResolver, AppTraffic, Connection, EndpointRow, LogFilter, LogRow, RateMeter,
     TrafficPoint, TrafficSampler,
 };
+use tidyspace_core::devices::{DeviceEvent, DeviceRow};
 use tidyspace_core::privacy::{self as privacy, Grant, PermissionEvent, RawGrant, SensorReading, SensorSession, SensorUse};
 use tidyspace_core::rules::Rule;
 use tidyspace_core::startup::LaunchItem;
@@ -450,6 +451,32 @@ pub fn sensor_history(state: State<AppState>, from: i64, to: i64) -> Result<Vec<
 #[tauri::command(async)]
 pub fn revoke_permission(service: String, client: String) -> Result<bool, String> {
     privacy::revoke(&service, &client, &scanner::home_dir())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DevicesOverview {
+    pub devices: Vec<DeviceRow>,
+    pub events: Vec<DeviceEvent>,
+}
+
+/// Every device ever seen, plus attach/detach events between `from` and `to`.
+#[tauri::command(async)]
+pub fn devices_overview(state: State<AppState>, from: i64, to: i64) -> Result<DevicesOverview, String> {
+    let idx = state.reader.lock().unwrap();
+    Ok(DevicesOverview { devices: idx.devices().map_err(err)?, events: idx.device_events(from, to, 2000).map_err(err)? })
+}
+
+/// Deletes recorded network, privacy-usage and device history (not scans or cleanups).
+#[tauri::command(async)]
+pub fn clear_history(state: State<AppState>) -> Result<(), String> {
+    state.reader.lock().unwrap().clear_history().map_err(err)
+}
+
+/// Sends a sample notification so the user can see (and allow) them.
+#[tauri::command]
+pub fn test_notification(app: AppHandle) {
+    crate::shell::notify(&app, |_| true, "TidySpace notifications are on", "You'll see alerts like this one.");
 }
 
 /// Battery, startup disk and display readings (takes about half a second).

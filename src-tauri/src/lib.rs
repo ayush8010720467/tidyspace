@@ -16,6 +16,7 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             let _ = shell::show_main(app);
         }))
+        .plugin(tauri_plugin_notification::init())
         .setup(move |app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
@@ -85,6 +86,9 @@ pub fn run() {
             commands::network_endpoints,
             commands::network_log,
             commands::clear_network_log,
+            commands::devices_overview,
+            commands::clear_history,
+            commands::test_notification,
             commands::privacy_overview,
             commands::sensor_history,
             commands::revoke_permission,

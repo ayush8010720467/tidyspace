@@ -216,6 +216,7 @@ impl Index {
         conn.execute_batch(crate::network::TRAFFIC_SCHEMA)?;
         conn.execute_batch(crate::network::ENDPOINTS_SCHEMA)?;
         conn.execute_batch(crate::network::CONNECTION_LOG_SCHEMA)?;
+        conn.execute_batch(crate::devices::DEVICES_SCHEMA)?;
         conn.execute_batch(crate::privacy::PRIVACY_SCHEMA)?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Index { conn })

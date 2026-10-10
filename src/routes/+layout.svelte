@@ -18,6 +18,7 @@
     { href: "/memory", label: "Memory" },
     { href: "/network", label: "Network" },
     { href: "/privacy", label: "Privacy" },
+    { href: "/devices", label: "Devices" },
     { href: "/hardware", label: "Hardware check" },
     { href: "/settings", label: "Settings" },
   ];

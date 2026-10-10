@@ -210,6 +210,11 @@ export interface Settings {
   keepInMenuBar: boolean;
   staleDays: number;
   onboarded: boolean;
+  historyDays: number;
+  notifications: boolean;
+  notifyNewDevice: boolean;
+  notifyPermissionGranted: boolean;
+  notifySensorOn: boolean;
 }
 
 export interface Battery {
@@ -380,6 +385,33 @@ export interface LogFilter {
   limit: number;
 }
 
+export type DeviceKind = "usb" | "bluetooth" | "display" | "storage" | "audio" | "network" | "power";
+
+export interface DeviceRow {
+  id: number;
+  kind: DeviceKind;
+  key: string;
+  name: string;
+  vendor: string | null;
+  details: string;
+  builtIn: boolean;
+  firstSeen: number;
+  lastSeen: number;
+  timesConnected: number;
+  connected: boolean;
+  initial: boolean;
+}
+
+export interface DeviceEvent {
+  id: number;
+  deviceId: number;
+  at: number;
+  event: "attached" | "detached" | "present";
+  kind: DeviceKind;
+  name: string;
+  builtIn: boolean;
+}
+
 export type ScanEvent =
   | { kind: "progress"; files: number; dirs: number; bytes: number; current: string }
   | { kind: "done"; summary: ScanSummary | null }
@@ -425,6 +457,10 @@ export const networkLog = (f: LogFilter) =>
   invoke<LogRow[]>("network_log", { filter: { ...f, from: secs(f.from), to: secs(f.to) } });
 export const clearNetworkLog = () => invoke<number>("clear_network_log");
 export const networkConnections = (appKey: string) => invoke<Connection[]>("network_connections", { appKey });
+export const devicesOverview = (from: number, to: number) =>
+  invoke<{ devices: DeviceRow[]; events: DeviceEvent[] }>("devices_overview", { from: secs(from), to: secs(to) });
+export const clearHistory = () => invoke<void>("clear_history");
+export const testNotification = () => invoke<void>("test_notification");
 export const cancelDuplicates = () => invoke<void>("cancel_duplicates");
 export const replaceWithClones = (keep: string, extras: string[]) =>
   invoke<CloneReport>("replace_with_clones", { keep, extras });

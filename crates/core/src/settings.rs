@@ -19,11 +19,29 @@ pub struct Settings {
     pub onboarded: bool,
     /// How long network, privacy and device history is kept, in days.
     pub history_days: i64,
+    /// Master switch for macOS notifications.
+    pub notifications: bool,
+    /// A device TidySpace has never seen is connected.
+    pub notify_new_device: bool,
+    /// An app gains a sensitive permission (camera, microphone, screen, accessibility…).
+    pub notify_permission_granted: bool,
+    /// The camera or microphone turns on.
+    pub notify_sensor_on: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { menu_bar_free_space: true, keep_in_menu_bar: true, stale_days: 180, onboarded: false, history_days: 90 }
+        Settings {
+            menu_bar_free_space: true,
+            keep_in_menu_bar: true,
+            stale_days: 180,
+            onboarded: false,
+            history_days: 90,
+            notifications: true,
+            notify_new_device: true,
+            notify_permission_granted: true,
+            notify_sensor_on: true,
+        }
     }
 }
 

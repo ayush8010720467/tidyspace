@@ -294,6 +294,19 @@ impl PlatformApi for MacOs {
         out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
+    fn devices(&self, kind: crate::devices::DeviceKind) -> Option<Vec<crate::devices::Device>> {
+        use crate::devices::DeviceKind::*;
+        match kind {
+            Usb => Some(attached::usb()),
+            Storage => Some(attached::volumes()),
+            Display => Some(attached::displays()),
+            Audio => Some(attached::audio()),
+            Network => Some(attached::network()),
+            Power => Some(attached::power()),
+            Bluetooth => attached::bluetooth(),
+        }
+    }
+
     fn sensors(&self) -> crate::privacy::SensorReading {
         sensors::read()
     }
@@ -663,6 +676,327 @@ mod sensors {
     }
 }
 
+/// Readers for the device tracker. All are cheap except Bluetooth (~0.3 s), which the
+/// caller polls rarely.
+mod attached {
+    use crate::devices::{is_builtin_port, parse_bluetooth, parse_hardware_ports, Device, DeviceKind};
+    use std::ffi::{c_char, c_void, CStr, CString};
+
+    type CFTypeRef = *const c_void;
+
+    #[link(name = "IOKit", kind = "framework")]
+    extern "C" {
+        fn IOServiceMatching(name: *const c_char) -> CFTypeRef;
+        fn IOServiceGetMatchingServices(main_port: u32, matching: CFTypeRef, existing: *mut u32) -> i32;
+        fn IOIteratorNext(iter: u32) -> u32;
+        fn IOObjectRelease(obj: u32) -> i32;
+        fn IORegistryEntryCreateCFProperty(entry: u32, key: CFTypeRef, alloc: CFTypeRef, options: u32) -> CFTypeRef;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFStringCreateWithCString(alloc: CFTypeRef, s: *const c_char, enc: u32) -> CFTypeRef;
+        fn CFStringGetCString(s: CFTypeRef, buf: *mut c_char, len: isize, enc: u32) -> bool;
+        fn CFNumberGetValue(n: CFTypeRef, kind: isize, out: *mut c_void) -> bool;
+        fn CFBooleanGetValue(b: CFTypeRef) -> bool;
+        fn CFGetTypeID(cf: CFTypeRef) -> usize;
+        fn CFStringGetTypeID() -> usize;
+        fn CFNumberGetTypeID() -> usize;
+        fn CFBooleanGetTypeID() -> usize;
+        fn CFRelease(cf: CFTypeRef);
+    }
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGGetActiveDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32;
+        fn CGDisplayIsBuiltin(d: u32) -> u32;
+        fn CGDisplayVendorNumber(d: u32) -> u32;
+        fn CGDisplayModelNumber(d: u32) -> u32;
+        fn CGDisplaySerialNumber(d: u32) -> u32;
+        fn CGDisplayPixelsWide(d: u32) -> usize;
+        fn CGDisplayPixelsHigh(d: u32) -> usize;
+    }
+    const UTF8: u32 = 0x0800_0100;
+
+    struct Cf(CFTypeRef);
+    impl Drop for Cf {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { CFRelease(self.0) }
+            }
+        }
+    }
+
+    fn cfstr(s: &str) -> Cf {
+        let c = CString::new(s).unwrap_or_default();
+        Cf(unsafe { CFStringCreateWithCString(std::ptr::null(), c.as_ptr(), UTF8) })
+    }
+
+    fn to_string(v: CFTypeRef) -> Option<String> {
+        if v.is_null() || unsafe { CFGetTypeID(v) } != unsafe { CFStringGetTypeID() } {
+            return None;
+        }
+        let mut buf = [0 as c_char; 512];
+        unsafe { CFStringGetCString(v, buf.as_mut_ptr(), buf.len() as isize, UTF8) }
+            .then(|| unsafe { CStr::from_ptr(buf.as_ptr()) }.to_string_lossy().trim().to_string())
+    }
+
+    /// One registry property as text (strings, numbers and booleans).
+    fn prop(entry: u32, key: &str) -> Option<String> {
+        let k = cfstr(key);
+        let v = Cf(unsafe { IORegistryEntryCreateCFProperty(entry, k.0, std::ptr::null(), 0) });
+        if v.0.is_null() {
+            return None;
+        }
+        let t = unsafe { CFGetTypeID(v.0) };
+        if t == unsafe { CFStringGetTypeID() } {
+            to_string(v.0)
+        } else if t == unsafe { CFNumberGetTypeID() } {
+            let mut n: i64 = 0;
+            unsafe { CFNumberGetValue(v.0, 4, (&mut n as *mut i64).cast()) }.then(|| n.to_string())
+        } else if t == unsafe { CFBooleanGetTypeID() } {
+            Some(if unsafe { CFBooleanGetValue(v.0) } { "Yes" } else { "No" }.to_string())
+        } else {
+            None
+        }
+    }
+
+    pub fn usb() -> Vec<Device> {
+        let mut out = Vec::new();
+        let name = CString::new("IOUSBHostDevice").unwrap();
+        let mut iter = 0u32;
+        // SAFETY: the matching dictionary is consumed by the call; iter is released below.
+        if unsafe { IOServiceGetMatchingServices(0, IOServiceMatching(name.as_ptr()), &mut iter) } != 0 {
+            return out;
+        }
+        loop {
+            let entry = unsafe { IOIteratorNext(iter) };
+            if entry == 0 {
+                break;
+            }
+            let product = prop(entry, "USB Product Name").or_else(|| prop(entry, "kUSBProductString"));
+            let vendor = prop(entry, "USB Vendor Name").or_else(|| prop(entry, "kUSBVendorString"));
+            let vid = prop(entry, "idVendor").unwrap_or_default();
+            let pid = prop(entry, "idProduct").unwrap_or_default();
+            let serial = prop(entry, "USB Serial Number").or_else(|| prop(entry, "kUSBSerialNumberString")).unwrap_or_default();
+            let location = prop(entry, "locationID").unwrap_or_default();
+            let built_in = prop(entry, "Built-In").as_deref() == Some("Yes") || prop(entry, "non-removable").as_deref() == Some("yes");
+            let speed = match prop(entry, "Device Speed").and_then(|s| s.parse::<i64>().ok()) {
+                Some(0) => "USB 1 (1.5 Mb/s)",
+                Some(1) => "USB 1 (12 Mb/s)",
+                Some(2) => "USB 2 (480 Mb/s)",
+                Some(3) => "USB 3 (5 Gb/s)",
+                Some(4) => "USB 3 (10 Gb/s)",
+                _ => "",
+            };
+            unsafe { IOObjectRelease(entry) };
+            // Hubs and controllers without a product name aren't interesting on their own.
+            let Some(product) = product else { continue };
+            // A serial identifies the exact device; otherwise use where it's plugged in.
+            let serial: String = serial.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+            let id = if serial.is_empty() || serial.chars().all(|c| c == '0') { format!("loc{location}") } else { serial };
+            out.push(Device {
+                kind: DeviceKind::Usb,
+                key: format!("usb:{vid}:{pid}:{id}"),
+                name: product,
+                vendor,
+                details: speed.to_string(),
+                built_in,
+            });
+        }
+        unsafe { IOObjectRelease(iter) };
+        out
+    }
+
+    pub fn volumes() -> Vec<Device> {
+        // SAFETY: first call sizes the list; second fills a buffer of that many entries.
+        let n = unsafe { libc::getfsstat(std::ptr::null_mut(), 0, libc::MNT_NOWAIT) };
+        if n <= 0 {
+            return Vec::new();
+        }
+        let mut buf: Vec<libc::statfs> = vec![unsafe { std::mem::zeroed() }; n as usize];
+        let size = (buf.len() * std::mem::size_of::<libc::statfs>()) as i32;
+        let n = unsafe { libc::getfsstat(buf.as_mut_ptr(), size, libc::MNT_NOWAIT) };
+        buf.truncate(n.max(0) as usize);
+        let s = |a: &[c_char]| unsafe { CStr::from_ptr(a.as_ptr()) }.to_string_lossy().into_owned();
+        buf.iter()
+            .filter_map(|f| {
+                let mount = s(&f.f_mntonname);
+                let fstype = s(&f.f_fstypename);
+                let network = matches!(fstype.as_str(), "smbfs" | "afpfs" | "nfs" | "webdav" | "ftp");
+                if !mount.starts_with("/Volumes/") && !network {
+                    return None;
+                }
+                let size = f.f_blocks * u64::from(f.f_bsize);
+                let gb = size as f64 / 1e9;
+                Some(Device {
+                    kind: DeviceKind::Storage,
+                    key: format!("vol:{}", s(&f.f_mntfromname)),
+                    name: mount.rsplit('/').next().unwrap_or(&mount).to_string(),
+                    vendor: None,
+                    details: if network { format!("Network share ({fstype})") } else { format!("{fstype}, {gb:.0} GB") },
+                    built_in: false,
+                })
+            })
+            .collect()
+    }
+
+    pub fn displays() -> Vec<Device> {
+        let mut ids = [0u32; 16];
+        let mut count = 0u32;
+        if unsafe { CGGetActiveDisplayList(16, ids.as_mut_ptr(), &mut count) } != 0 {
+            return Vec::new();
+        }
+        ids[..count as usize]
+            .iter()
+            .map(|&d| unsafe {
+                let (v, m, s) = (CGDisplayVendorNumber(d), CGDisplayModelNumber(d), CGDisplaySerialNumber(d));
+                let built_in = CGDisplayIsBuiltin(d) != 0;
+                let (w, h) = (CGDisplayPixelsWide(d), CGDisplayPixelsHigh(d));
+                Device {
+                    kind: DeviceKind::Display,
+                    key: format!("display:{v}:{m}:{s}"),
+                    name: if built_in { "Built-in display".into() } else { "External display".into() },
+                    vendor: None,
+                    details: format!("{w} × {h}"),
+                    built_in,
+                }
+            })
+            .collect()
+    }
+
+    pub fn audio() -> Vec<Device> {
+        #[repr(C)]
+        struct Addr {
+            sel: u32,
+            scope: u32,
+            elem: u32,
+        }
+        #[link(name = "CoreAudio", kind = "framework")]
+        extern "C" {
+            fn AudioObjectGetPropertyDataSize(o: u32, a: *const Addr, qs: u32, q: *const c_void, size: *mut u32) -> i32;
+            fn AudioObjectGetPropertyData(o: u32, a: *const Addr, qs: u32, q: *const c_void, size: *mut u32, out: *mut c_void) -> i32;
+        }
+        let fc = |b: &[u8; 4]| u32::from_be_bytes(*b);
+        let addr = |sel: &[u8; 4]| Addr { sel: fc(sel), scope: fc(b"glob"), elem: 0 };
+        let a = addr(b"dev#");
+        let mut size = 0u32;
+        if unsafe { AudioObjectGetPropertyDataSize(1, &a, 0, std::ptr::null(), &mut size) } != 0 {
+            return Vec::new();
+        }
+        let mut devs = vec![0u32; size as usize / 4];
+        if unsafe { AudioObjectGetPropertyData(1, &a, 0, std::ptr::null(), &mut size, devs.as_mut_ptr().cast()) } != 0 {
+            return Vec::new();
+        }
+        devs.iter()
+            .filter_map(|&d| {
+                let string = |sel: &[u8; 4]| {
+                    let mut v: CFTypeRef = std::ptr::null();
+                    let mut sz = std::mem::size_of::<CFTypeRef>() as u32;
+                    let ok = unsafe { AudioObjectGetPropertyData(d, &addr(sel), 0, std::ptr::null(), &mut sz, (&mut v as *mut CFTypeRef).cast()) } == 0;
+                    let v = Cf(if ok { v } else { std::ptr::null() });
+                    to_string(v.0)
+                };
+                let mut transport = 0u32;
+                let mut sz = 4u32;
+                unsafe { AudioObjectGetPropertyData(d, &addr(b"tran"), 0, std::ptr::null(), &mut sz, (&mut transport as *mut u32).cast()) };
+                let (label, built_in) = match &transport.to_be_bytes() {
+                    b"bltn" => ("Built-in", true),
+                    b"usb " => ("USB", false),
+                    b"blue" | b"blea" => ("Bluetooth", false),
+                    b"hdmi" => ("HDMI", false),
+                    b"dprt" => ("DisplayPort", false),
+                    b"airp" => ("AirPlay", false),
+                    b"thun" => ("Thunderbolt", false),
+                    // Virtual and aggregate devices (Zoom, Teams, BlackHole…) aren't hardware.
+                    b"virt" | b"grup" | b"aggr" => return None,
+                    _ => ("Audio", false),
+                };
+                Some(Device {
+                    kind: DeviceKind::Audio,
+                    key: format!("audio:{}", string(b"uid ").unwrap_or_else(|| d.to_string())),
+                    name: string(b"lnam")?,
+                    vendor: None,
+                    details: label.to_string(),
+                    built_in,
+                })
+            })
+            .collect()
+    }
+
+    /// Interface names last seen, and their hardware-port names.
+    type PortCache = Option<(Vec<String>, std::collections::HashMap<String, String>)>;
+
+    pub fn network() -> Vec<Device> {
+        static PORTS: std::sync::Mutex<PortCache> = std::sync::Mutex::new(None);
+        // Up interfaces that look like hardware.
+        let mut names = Vec::new();
+        let mut ifa: *mut libc::ifaddrs = std::ptr::null_mut();
+        if unsafe { libc::getifaddrs(&mut ifa) } == 0 {
+            let mut p = ifa;
+            while !p.is_null() {
+                let i = unsafe { &*p };
+                let name = unsafe { CStr::from_ptr(i.ifa_name) }.to_string_lossy().into_owned();
+                if name.starts_with("en") && i.ifa_flags & (libc::IFF_UP as u32) != 0 && !names.contains(&name) {
+                    names.push(name);
+                }
+                p = i.ifa_next;
+            }
+            unsafe { libc::freeifaddrs(ifa) };
+        }
+        names.sort();
+        // Port names only change when interfaces do: ask networksetup only then.
+        let mut cache = PORTS.lock().unwrap();
+        if cache.as_ref().map(|(n, _)| n != &names).unwrap_or(true) {
+            let text = std::process::Command::new("/usr/sbin/networksetup")
+                .arg("-listallhardwareports")
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                .unwrap_or_default();
+            *cache = Some((names.clone(), parse_hardware_ports(&text)));
+        }
+        let ports = &cache.as_ref().unwrap().1;
+        names
+            .into_iter()
+            .filter_map(|n| {
+                let port = ports.get(&n)?;
+                Some(Device {
+                    kind: DeviceKind::Network,
+                    key: format!("net:{port}"),
+                    name: port.clone(),
+                    vendor: None,
+                    details: n.clone(),
+                    built_in: is_builtin_port(port),
+                })
+            })
+            .collect()
+    }
+
+    pub fn power() -> Vec<Device> {
+        let Ok(out) = std::process::Command::new("/usr/sbin/ioreg").args(["-rn", "AppleSmartBattery"]).output() else {
+            return Vec::new();
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        match crate::hardware::parse_ioreg_battery(&text) {
+            Some(b) if b.on_power => {
+                let watts = b.adapter_watts.map(|w| format!("{w} W")).unwrap_or_else(|| "connected".into());
+                vec![Device {
+                    kind: DeviceKind::Power,
+                    key: format!("power:{}", b.adapter_watts.unwrap_or(0)),
+                    name: format!("Power adapter ({watts})"),
+                    vendor: None,
+                    details: if b.is_charging { "Charging".into() } else { "Not charging".into() },
+                    built_in: false,
+                }]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn bluetooth() -> Option<Vec<Device>> {
+        let out = std::process::Command::new("/usr/sbin/system_profiler").args(["SPBluetoothDataType", "-json"]).output().ok()?;
+        out.status.success().then(|| parse_bluetooth(&String::from_utf8_lossy(&out.stdout)))
+    }
+}
+
 mod hardware {
     use crate::hardware::{parse_ioreg_battery, Battery, Disk, Display};
     use std::process::Command;
@@ -1019,9 +1353,10 @@ mod tests {
     #[test]
     fn hardware_report_reads_this_mac() {
         let r = MacOs.hardware_report();
-        assert!(!r.displays.is_empty(), "{r:?}");
-        let d = &r.displays[0];
-        assert!(d.width_px > 0 && d.refresh_hz >= 24.0 && d.max_refresh_hz >= d.refresh_hz, "{d:?}");
+        // With the screen asleep or locked macOS reports no active displays; that's fine.
+        for d in &r.displays {
+            assert!(d.width_px > 0 && d.refresh_hz >= 24.0 && d.max_refresh_hz >= d.refresh_hz, "{d:?}");
+        }
         let disk = r.disk.expect("startup disk");
         assert!(["Verified", "Failing", "Not Supported", "Not supported"].contains(&disk.smart_status.as_str()), "{disk:?}");
         if let Some(b) = r.battery {
@@ -1044,6 +1379,19 @@ mod tests {
         let r = MacOs.sensors();
         // The machine may or may not be in a call; the per-process list must exist on 14.2+.
         assert!(r.mic_pids.is_some() || !r.mic_on, "{r:?}");
+    }
+
+    #[test]
+    fn device_readers_run() {
+        use crate::devices::DeviceKind::*;
+        let usb = MacOs.devices(Usb).unwrap();
+        // Every Mac has some USB device in the registry (often built-in ones).
+        assert!(usb.iter().all(|d| d.key.starts_with("usb:")), "{usb:?}");
+        // Empty while the screen is asleep; otherwise every display has a key.
+        assert!(MacOs.devices(Display).unwrap().iter().all(|d| d.key.starts_with("display:")));
+        let audio = MacOs.devices(Audio).unwrap();
+        assert!(audio.iter().all(|d| !d.name.is_empty()));
+        assert!(MacOs.devices(Storage).is_some() && MacOs.devices(Network).is_some() && MacOs.devices(Power).is_some());
     }
 
     #[test]

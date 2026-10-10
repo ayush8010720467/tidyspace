@@ -123,6 +123,11 @@ pub trait PlatformApi: Send + Sync {
         None
     }
 
+    /// Connected devices of one kind; `None` when this kind can't be read here.
+    fn devices(&self, _kind: crate::devices::DeviceKind) -> Option<Vec<crate::devices::Device>> {
+        None
+    }
+
     /// Camera and microphone activity right now. Cheap; polled every 2 s.
     fn sensors(&self) -> crate::privacy::SensorReading {
         Default::default()

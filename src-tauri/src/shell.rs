@@ -14,6 +14,7 @@ use tidyspace_core::network::{
     identify, parse_nettop_apps, parse_nettop_connections, reverse_dns, AppTraffic, ConnectionTracker, EndpointSampler,
     TrafficSampler,
 };
+use tidyspace_core::devices::{Change, DeviceKind, DeviceTracker};
 use tidyspace_core::privacy::{self, SensorUse, SensorWatcher};
 
 const TRAY_ID: &str = "main";
@@ -135,6 +136,11 @@ pub fn spawn_monitor(app: AppHandle) {
             let mut traffic = TrafficSampler::default();
             let mut endpoints = EndpointSampler::default();
             let mut log = ConnectionTracker::default();
+            let mut devices = DeviceTracker::default();
+            let mut alerted: std::collections::HashMap<String, i64> = Default::default();
+            if let Ok(idx) = app.state::<AppState>().reader.lock() {
+                let _ = idx.devices_reset_connected();
+            }
             spawn_name_resolver(app.clone());
             let mut sensors = SensorWatcher::default();
             if let Ok(idx) = app.state::<AppState>().reader.lock() {
@@ -154,6 +160,16 @@ pub fn spawn_monitor(app: AppHandle) {
                     state.sensor_ticks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let candidates = if reading.camera_on { camera_candidates(platform, &state) } else { Vec::new() };
                     let (started, ended) = sensors.update(&reading, platform, &candidates, now);
+                    for u in &started {
+                        // One alert per app and sensor every 2 minutes, however often it flickers.
+                        let key = format!("{:?}{}", u.sensor, u.app_key);
+                        if now - alerted.get(&key).copied().unwrap_or(0) >= 120 {
+                            alerted.insert(key, now);
+                            let what = if u.sensor == privacy::Sensor::Camera { "camera" } else { "microphone" };
+                            let who = if u.exact { u.app_name.clone() } else { format!("{} (likely)", u.app_name) };
+                            notify(&app, |s| s.notify_sensor_on, &format!("Your {what} is on"), &format!("{who} is using the {what}."));
+                        }
+                    }
                     if !started.is_empty() || !ended.is_empty() {
                         if let Ok(idx) = state.reader.lock() {
                             for u in &started {
@@ -172,10 +188,40 @@ pub fn spawn_monitor(app: AppHandle) {
                 if tick.is_multiple_of(3) {
                     state.sampler.lock().unwrap().note_frontmost(platform, now);
                 }
+                // Devices: most kinds every 5 s; the charger every 30 s; Bluetooth (0.3 s to read) every 60 s.
+                let kinds: &[DeviceKind] = if tick == 1 {
+                    &DeviceKind::ALL
+                } else if tick.is_multiple_of(60) {
+                    &[DeviceKind::Usb, DeviceKind::Storage, DeviceKind::Display, DeviceKind::Audio, DeviceKind::Network, DeviceKind::Power, DeviceKind::Bluetooth]
+                } else if tick.is_multiple_of(30) {
+                    &[DeviceKind::Usb, DeviceKind::Storage, DeviceKind::Display, DeviceKind::Audio, DeviceKind::Network, DeviceKind::Power]
+                } else if tick.is_multiple_of(5) {
+                    &[DeviceKind::Usb, DeviceKind::Storage, DeviceKind::Display, DeviceKind::Audio, DeviceKind::Network]
+                } else {
+                    &[]
+                };
+                for kind in kinds {
+                    let Some(reading) = platform.devices(*kind) else { continue };
+                    let changes = state.reader.lock().ok().and_then(|idx| devices.update(&idx, *kind, reading, now).ok()).unwrap_or_default();
+                    for c in changes {
+                        if let Change::New(d) = c {
+                            if !d.built_in {
+                                let detail = if d.details.is_empty() { String::new() } else { format!(" ({})", d.details) };
+                                notify(&app, |s| s.notify_new_device, "New device connected", &format!("{}{} was connected for the first time.", d.name, detail));
+                            }
+                        }
+                    }
+                }
                 if tick == 3 || tick.is_multiple_of(60) {
                     if let Some(raw) = privacy::read_all_grants(&tidyspace_core::scanner::home_dir()) {
-                        if let Ok(mut idx) = state.reader.lock() {
-                            let _ = idx.sync_permissions(&raw, now);
+                        let events = state.reader.lock().ok().and_then(|mut idx| idx.sync_permissions(&raw, now).ok()).unwrap_or_default();
+                        for e in events.iter().filter(|e| e.change == "granted" && !e.imported && is_sensitive(&e.service)) {
+                            let label = privacy::service_info(&e.service).map_or(e.service.as_str(), |i| i.label);
+                            let app_name = platform
+                                .app_path_for_bundle_id(&e.client)
+                                .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+                                .unwrap_or_else(|| e.client.clone());
+                            notify(&app, |s| s.notify_permission_granted, "New permission granted", &format!("{app_name} can now use: {label}."));
                         }
                         *state.grants.lock().unwrap() = Some(raw);
                     }
@@ -214,6 +260,7 @@ pub fn spawn_monitor(app: AppHandle) {
                         let days = idx.settings().map_or(90, |s| s.history_days);
                         let _ = idx.prune_traffic(now - days * 86_400);
                         let _ = idx.prune_privacy(now - days * 86_400);
+                        let _ = idx.prune_devices(now - days * 86_400);
                     }
                 }
             }
@@ -238,6 +285,40 @@ fn spawn_name_resolver(app: AppHandle) {
             }
         })
         .expect("spawn resolver thread");
+}
+
+/// Permissions worth an alert when an app gains them.
+fn is_sensitive(service: &str) -> bool {
+    matches!(
+        service,
+        "kTCCServiceCamera"
+            | "kTCCServiceMicrophone"
+            | "kTCCServiceScreenCapture"
+            | "kTCCServiceAccessibility"
+            | "kTCCServicePostEvent"
+            | "kTCCServiceListenEvent"
+            | "kTCCServiceSystemPolicyAllFiles"
+    )
+}
+
+/// Shows a macOS notification if the user wants this kind (and notifications at all).
+pub fn notify(app: &AppHandle, wants: impl Fn(&tidyspace_core::Settings) -> bool, title: &str, body: &str) {
+    use tauri_plugin_notification::{NotificationExt, PermissionState};
+    let ok = app
+        .state::<AppState>()
+        .reader
+        .lock()
+        .ok()
+        .and_then(|idx| idx.settings().ok())
+        .is_some_and(|s| s.notifications && wants(&s));
+    if !ok {
+        return;
+    }
+    let n = app.notification();
+    if !matches!(n.permission_state(), Ok(PermissionState::Granted)) && !matches!(n.request_permission(), Ok(PermissionState::Granted)) {
+        return;
+    }
+    let _ = n.builder().title(title).body(body).show();
 }
 
 /// Apps allowed to use the camera, the frontmost one first: who probably turned it on.
