@@ -27,3 +27,6 @@ export function formatAgo(epochSecs: number, now = Date.now() / 1000): string {
   if (abs < 86400 * 365) return rtf.format(Math.round(d / (86400 * 30)), "month");
   return rtf.format(Math.round(d / (86400 * 365)), "year");
 }
+
+/** "1.2 MB/s" */
+export const formatRate = (bytesPerSec: number) => `${formatBytes(Math.max(0, Math.round(bytesPerSec)))}/s`;

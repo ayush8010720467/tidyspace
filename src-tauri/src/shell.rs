@@ -10,6 +10,7 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, WebviewWindowBuilder, Wry};
 use tidyspace_core::memory::Pressure;
+use tidyspace_core::network::{parse_nettop_apps, AppTraffic, TrafficSampler};
 
 const TRAY_ID: &str = "main";
 
@@ -115,23 +116,64 @@ fn format_gb(bytes: u64) -> String {
     }
 }
 
-/// Every 3 s, notes which app is in front (for "not used lately"); every 30 s,
-/// refreshes the menu bar. Cheap: one AppKit call, then a statfs and a sysctl.
+/// Background work on a 1 s tick. Every job is cheap; the expensive ones run rarely:
+/// - 3 s: which app is in front (for "not used lately")
+/// - 30 s: menu bar text
+/// - 60 s: per-app network traffic into hourly history (one `nettop`, ~70 ms)
+/// - daily: prune history past the retention setting
 pub fn spawn_monitor(app: AppHandle) {
     std::thread::Builder::new()
         .name("monitor".into())
         .spawn(move || {
-            let mut tick = 0u32;
+            let platform = tidyspace_core::current();
+            let mut traffic = TrafficSampler::default();
+            // Deltas that couldn't be saved (database busy during a scan) wait for the next try.
+            let mut unsaved: Vec<AppTraffic> = Vec::new();
+            let mut tick: u64 = 0;
             loop {
-                std::thread::sleep(Duration::from_secs(3));
-                let now = tidyspace_core::index_now();
-                app.state::<AppState>().sampler.lock().unwrap().note_frontmost(tidyspace_core::current(), now);
+                std::thread::sleep(Duration::from_secs(1));
                 tick += 1;
-                if tick.is_multiple_of(10) {
+                let now = tidyspace_core::index_now();
+                let state = app.state::<AppState>();
+
+                if tick.is_multiple_of(3) {
+                    state.sampler.lock().unwrap().note_frontmost(platform, now);
+                }
+                if tick.is_multiple_of(30) {
                     let handle = app.clone();
                     let _ = app.run_on_main_thread(move || refresh_tray(&handle));
+                }
+                if tick == 2 || tick.is_multiple_of(60) {
+                    if let Some(csv) = platform.nettop(false) {
+                        unsaved = merge_traffic(unsaved, traffic.sample(platform, &parse_nettop_apps(&csv)));
+                        if !unsaved.is_empty() {
+                            let saved = state.reader.try_lock().ok().and_then(|idx| idx.add_traffic(now, &unsaved).ok());
+                            if saved.is_some() {
+                                unsaved.clear();
+                            }
+                        }
+                    }
+                }
+                if tick.is_multiple_of(86_400) || tick == 120 {
+                    if let Ok(idx) = state.reader.lock() {
+                        let days = idx.settings().map_or(90, |s| s.history_days);
+                        let _ = idx.prune_traffic(now - days * 86_400);
+                    }
                 }
             }
         })
         .expect("spawn monitor thread");
+}
+
+fn merge_traffic(mut into: Vec<AppTraffic>, add: Vec<AppTraffic>) -> Vec<AppTraffic> {
+    for a in add {
+        match into.iter_mut().find(|x| x.key == a.key) {
+            Some(x) => {
+                x.bytes_in += a.bytes_in;
+                x.bytes_out += a.bytes_out;
+            }
+            None => into.push(a),
+        }
+    }
+    into
 }

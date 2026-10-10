@@ -204,6 +204,96 @@ impl PlatformApi for MacOs {
         crate::hardware::HardwareReport { battery, disk, displays: hardware::displays() }
     }
 
+    fn all_pids(&self) -> std::collections::HashSet<i32> {
+        let mut pids = vec![0i32; 4096];
+        // SAFETY: the buffer holds `len` bytes of pids.
+        let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), (pids.len() * 4) as i32) };
+        pids.truncate(n.max(0) as usize);
+        pids.into_iter().filter(|p| *p > 0).collect()
+    }
+
+    fn process_path(&self, pid: i32) -> Option<PathBuf> {
+        let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: buf is valid for its length.
+        let len = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+        (len > 0).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..len as usize])))
+    }
+
+    fn responsible_pid(&self, pid: i32) -> Option<i32> {
+        // SPI, looked up at runtime so a future macOS without it just loses attribution.
+        type F = unsafe extern "C" fn(libc::pid_t) -> libc::pid_t;
+        static FUNC: std::sync::OnceLock<Option<F>> = std::sync::OnceLock::new();
+        let f = (*FUNC.get_or_init(|| {
+            let name = CString::new("responsibility_get_pid_responsible_for_pid").ok()?;
+            // SAFETY: dlsym with a valid C string; the symbol has this signature.
+            let sym = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
+            (!sym.is_null()).then(|| unsafe { std::mem::transmute::<*mut libc::c_void, F>(sym) })
+        }))?;
+        let r = unsafe { f(pid) };
+        (r > 0 && r != pid).then_some(r)
+    }
+
+    fn app_path_for_bundle_id(&self, bundle_id: &str) -> Option<PathBuf> {
+        use objc2::rc::autoreleasepool;
+        use objc2_app_kit::NSWorkspace;
+        use objc2_foundation::NSString;
+        autoreleasepool(|_| {
+            let url = NSWorkspace::sharedWorkspace().URLForApplicationWithBundleIdentifier(&NSString::from_str(bundle_id))?;
+            Some(PathBuf::from(url.path()?.to_string()))
+        })
+    }
+
+    fn interface_counters(&self) -> Vec<crate::network::InterfaceCounters> {
+        let mut mib = [libc::CTL_NET, libc::PF_ROUTE, 0, 0, libc::NET_RT_IFLIST2, 0];
+        let mut len = 0usize;
+        // SAFETY: size query, then a buffer of that size.
+        if unsafe { libc::sysctl(mib.as_mut_ptr(), 6, std::ptr::null_mut(), &mut len, std::ptr::null_mut(), 0) } != 0 {
+            return Vec::new();
+        }
+        let mut buf = vec![0u8; len];
+        if unsafe { libc::sysctl(mib.as_mut_ptr(), 6, buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) } != 0 {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let mut off = 0usize;
+        while off + std::mem::size_of::<libc::if_msghdr>() <= len {
+            // SAFETY: each routing message starts with ifm_msglen/ifm_type; bounds checked.
+            let hdr = unsafe { std::ptr::read_unaligned(buf.as_ptr().add(off) as *const libc::if_msghdr) };
+            let msglen = hdr.ifm_msglen as usize;
+            if msglen == 0 {
+                break;
+            }
+            if hdr.ifm_type as i32 == libc::RTM_IFINFO2 && off + std::mem::size_of::<libc::if_msghdr2>() <= len {
+                let m = unsafe { std::ptr::read_unaligned(buf.as_ptr().add(off) as *const libc::if_msghdr2) };
+                let mut name = [0 as libc::c_char; libc::IF_NAMESIZE];
+                if !unsafe { libc::if_indextoname(u32::from(m.ifm_index), name.as_mut_ptr()) }.is_null() {
+                    out.push(crate::network::InterfaceCounters {
+                        name: unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) }.to_string_lossy().into_owned(),
+                        bytes_in: m.ifm_data.ifi_ibytes,
+                        bytes_out: m.ifm_data.ifi_obytes,
+                        up: m.ifm_flags & libc::IFF_UP != 0,
+                    });
+                }
+            }
+            off += msglen;
+        }
+        out
+    }
+
+    fn nettop(&self, connections: bool) -> Option<String> {
+        let mut cmd = std::process::Command::new("/usr/bin/nettop");
+        // `-t external`: real network interfaces only, so local traffic between processes
+        // (dev servers, app helpers on 127.0.0.1) isn't counted as internet use.
+        cmd.args(["-L", "1", "-x", "-t", "external"]);
+        if connections {
+            cmd.args(["-J", "state,bytes_in,bytes_out"]);
+        } else {
+            cmd.args(["-P", "-J", "bytes_in,bytes_out"]);
+        }
+        let out = cmd.output().ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
     fn has_full_disk_access(&self) -> bool {
         // The privacy database is readable only with Full Disk Access. Opening it reads
         // nothing; it's the standard probe.
@@ -838,6 +928,16 @@ mod tests {
         if let Some(b) = r.battery {
             assert!(b.design_capacity_mah > 0 && b.health_percent > 0.0, "{b:?}");
         }
+    }
+
+    #[test]
+    fn network_counters_and_nettop() {
+        let ifs = MacOs.interface_counters();
+        assert!(ifs.iter().any(|i| i.name == "lo0"), "{ifs:?}");
+        let apps = MacOs.nettop(false).expect("nettop runs without admin rights");
+        assert!(apps.lines().count() > 3, "{apps}");
+        assert!(MacOs.process_path(std::process::id() as i32).is_some());
+        assert_eq!(MacOs.responsible_pid(std::process::id() as i32).filter(|p| *p <= 1), None);
     }
 
     #[test]

@@ -17,11 +17,13 @@ pub struct Settings {
     pub stale_days: i64,
     /// The welcome screen has been completed.
     pub onboarded: bool,
+    /// How long network, privacy and device history is kept, in days.
+    pub history_days: i64,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { menu_bar_free_space: true, keep_in_menu_bar: true, stale_days: 180, onboarded: false }
+        Settings { menu_bar_free_space: true, keep_in_menu_bar: true, stale_days: 180, onboarded: false, history_days: 90 }
     }
 }
 

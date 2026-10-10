@@ -8,6 +8,10 @@ use std::time::Duration;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 use tidyspace_core::memory::{MemorySampler, MemorySnapshot, QuitResult};
+use tidyspace_core::network::{
+    interface_kind, parse_nettop_apps, parse_nettop_connections, AppResolver, AppTraffic, Connection, RateMeter,
+    TrafficPoint, TrafficSampler,
+};
 use tidyspace_core::rules::Rule;
 use tidyspace_core::startup::LaunchItem;
 use tidyspace_core::Settings;
@@ -33,6 +37,15 @@ pub struct AppState {
     pub sampler: Mutex<MemorySampler>,
     /// "Scan Now" was chosen from the menu bar before the window could react.
     pub pending_scan: AtomicBool,
+    /// Live network view (only sampled while the Network page asks).
+    pub net_live: Mutex<LiveNet>,
+}
+
+#[derive(Default)]
+pub struct LiveNet {
+    meter: RateMeter,
+    apps: TrafficSampler,
+    last_apps: Option<std::time::Instant>,
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -232,6 +245,72 @@ pub fn set_settings(app: AppHandle, state: State<AppState>, settings: Settings) 
     state.reader.lock().unwrap().save_settings(&s).map_err(err)?;
     crate::shell::refresh_tray(&app);
     Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkLive {
+    /// Bytes per second across real interfaces.
+    pub down: f64,
+    pub up: f64,
+    pub interfaces: Vec<String>,
+    /// Per-app bytes per second since the previous call that included apps.
+    pub apps: Option<Vec<AppTraffic>>,
+}
+
+/// Current download/upload speed; with `with_apps`, also per-app rates (one nettop run).
+#[tauri::command(async)]
+pub fn network_live(state: State<AppState>, with_apps: bool) -> NetworkLive {
+    let platform = tidyspace_core::current();
+    let counters = platform.interface_counters();
+    let mut live = state.net_live.lock().unwrap();
+    let (down, up) = live.meter.rate(&counters);
+    let interfaces = counters
+        .iter()
+        .filter(|c| c.up && interface_kind(&c.name).is_some_and(|k| k != "vpn") && (c.bytes_in + c.bytes_out) > 0)
+        .map(|c| c.name.clone())
+        .collect();
+    let apps = with_apps.then(|| {
+        let rows = platform.nettop(false).map(|c| parse_nettop_apps(&c)).unwrap_or_default();
+        let elapsed = live.last_apps.map_or(1.0, |t| t.elapsed().as_secs_f64().max(0.5));
+        live.last_apps = Some(std::time::Instant::now());
+        live.apps
+            .sample(platform, &rows)
+            .into_iter()
+            .map(|a| AppTraffic { bytes_in: (a.bytes_in as f64 / elapsed) as u64, bytes_out: (a.bytes_out as f64 / elapsed) as u64, ..a })
+            .collect()
+    });
+    NetworkLive { down, up, interfaces, apps }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkHistory {
+    pub series: Vec<TrafficPoint>,
+    pub apps: Vec<AppTraffic>,
+}
+
+/// Recorded traffic between `from` and `to` (seconds), bucketed by `bucket` seconds.
+#[tauri::command(async)]
+pub fn network_history(state: State<AppState>, from: i64, to: i64, bucket: i64) -> Result<NetworkHistory, String> {
+    let idx = state.reader.lock().unwrap();
+    Ok(NetworkHistory {
+        series: idx.traffic_series(from, to, bucket).map_err(err)?,
+        apps: idx.top_traffic_apps(from, to, 20).map_err(err)?,
+    })
+}
+
+/// Open connections of one app (by its key), excluding listeners and local traffic.
+#[tauri::command(async)]
+pub fn network_connections(app_key: String) -> Vec<Connection> {
+    let platform = tidyspace_core::current();
+    let mut resolver = AppResolver::default();
+    let text = platform.nettop(true).unwrap_or_default();
+    parse_nettop_connections(&text)
+        .into_iter()
+        .filter(|(pid, name, _)| resolver.resolve(platform, *pid, name).key == app_key)
+        .map(|(_, _, c)| c)
+        .collect()
 }
 
 /// Battery, startup disk and display readings (takes about half a second).

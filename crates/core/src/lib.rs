@@ -9,6 +9,7 @@ pub mod dupes;
 pub mod hardware;
 pub mod index;
 pub mod memory;
+pub mod network;
 pub mod platform;
 pub mod rules;
 pub mod safety;

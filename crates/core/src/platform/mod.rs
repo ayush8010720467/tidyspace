@@ -92,6 +92,37 @@ pub trait PlatformApi: Send + Sync {
         crate::hardware::HardwareReport { battery: None, disk: None, displays: Vec::new() }
     }
 
+    /// Every running pid (any user).
+    fn all_pids(&self) -> std::collections::HashSet<i32> {
+        Default::default()
+    }
+
+    /// Executable path of any process (works for other users' processes too).
+    fn process_path(&self, _pid: i32) -> Option<PathBuf> {
+        None
+    }
+
+    /// The process macOS holds responsible for `pid` (an XPC helper's app), if different.
+    fn responsible_pid(&self, _pid: i32) -> Option<i32> {
+        None
+    }
+
+    /// Where the app with this bundle identifier is installed.
+    fn app_path_for_bundle_id(&self, _bundle_id: &str) -> Option<PathBuf> {
+        None
+    }
+
+    /// Byte counters per network interface (64-bit, since boot).
+    fn interface_counters(&self) -> Vec<crate::network::InterfaceCounters> {
+        Vec::new()
+    }
+
+    /// Raw `nettop` output: per-process totals (`connections == false`) or every
+    /// connection under its process (`connections == true`).
+    fn nettop(&self, _connections: bool) -> Option<String> {
+        None
+    }
+
     /// Whether this app was granted Full Disk Access (unknown counts as granted).
     fn has_full_disk_access(&self) -> bool {
         true

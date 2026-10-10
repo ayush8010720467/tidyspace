@@ -40,15 +40,23 @@ sleep 8
 kill "$warm" 2>/dev/null || true
 wait "$warm" 2>/dev/null || true
 
-# Menu bar only (window closed): the plan's < 60 MB idle target. No WebKit at all.
-MENU_BAR_BUDGET_MB=60
+# Menu bar only (window closed), with the background recorders running: memory and CPU.
+MENU_BAR_BUDGET_MB=20
+MENU_BAR_CPU_BUDGET=0.5
+cpu_secs() { ps -o cputime= -p "$1" | awk -F: '{ s = 0; for (i = 1; i <= NF; i++) s = s * 60 + $i; print s }'; }
 "$app/Contents/MacOS/tidyspace" --background &
 bg=$!
+sleep 5
+cpu0=$(cpu_secs "$bg")
 sleep "$IDLE_SECS"
+cpu1=$(cpu_secs "$bg")
 bg_mb=$(footprint -p "$bg" 2>/dev/null | awk '/phys_footprint:/ { v = $2; if ($3 ~ /^G/) v *= 1024; else if ($3 ~ /^K/) v /= 1024; printf "%.1f", v; exit }')
 kill "$bg" 2>/dev/null || true
 wait "$bg" 2>/dev/null || true
 check "Menu bar only" "${bg_mb:-999}" "$MENU_BAR_BUDGET_MB"
+cpu_pct=$(awk "BEGIN { printf \"%.2f\", ($cpu1 - $cpu0) / $IDLE_SECS * 100 }")
+status="ok"; awk "BEGIN { exit !($cpu_pct > $MENU_BAR_CPU_BUDGET) }" && { status="OVER BUDGET"; fail=1; }
+printf "%-18s %8s %%   (budget %s %%)  %s\n" "Menu bar CPU" "$cpu_pct" "$MENU_BAR_CPU_BUDGET" "$status"
 
 # Window open. WebKit's helper processes (WebContent, Networking, GPU) are XPC services spawned by
 # launchd, so attribute them by diffing the WebKit pids that exist before and after launch.

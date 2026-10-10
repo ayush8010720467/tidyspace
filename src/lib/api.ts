@@ -249,6 +249,41 @@ export interface HardwareReport {
   displays: Display[];
 }
 
+export interface AppTraffic {
+  key: string;
+  name: string;
+  system: boolean;
+  bytesIn: number;
+  bytesOut: number;
+}
+
+export interface NetworkLive {
+  down: number;
+  up: number;
+  interfaces: string[];
+  apps: AppTraffic[] | null;
+}
+
+export interface TrafficPoint {
+  t: number;
+  bytesIn: number;
+  bytesOut: number;
+}
+
+export interface NetworkHistory {
+  series: TrafficPoint[];
+  apps: AppTraffic[];
+}
+
+export interface Connection {
+  protocol: string;
+  local: string;
+  remote: string;
+  state: string;
+  bytesIn: number;
+  bytesOut: number;
+}
+
 export type ScanEvent =
   | { kind: "progress"; files: number; dirs: number; bytes: number; current: string }
   | { kind: "done"; summary: ScanSummary | null }
@@ -278,6 +313,10 @@ export const fullDiskAccess = () => invoke<boolean>("full_disk_access");
 export const takePendingScan = () => invoke<boolean>("take_pending_scan");
 export const hardwareReport = () => invoke<HardwareReport>("hardware_report");
 export const openPrivacySettings = (pane: "camera" | "microphone") => invoke<void>("open_privacy_settings", { pane });
+export const networkLive = (withApps: boolean) => invoke<NetworkLive>("network_live", { withApps });
+export const networkHistory = (from: number, to: number, bucket: number) =>
+  invoke<NetworkHistory>("network_history", { from, to, bucket });
+export const networkConnections = (appKey: string) => invoke<Connection[]>("network_connections", { appKey });
 export const cancelDuplicates = () => invoke<void>("cancel_duplicates");
 export const replaceWithClones = (keep: string, extras: string[]) =>
   invoke<CloneReport>("replace_with_clones", { keep, extras });

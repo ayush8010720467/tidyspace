@@ -15,6 +15,7 @@
     { href: "/clean", label: "Clean up" },
     { href: "/duplicates", label: "Duplicates" },
     { href: "/memory", label: "Memory" },
+    { href: "/network", label: "Network" },
     { href: "/hardware", label: "Hardware check" },
     { href: "/settings", label: "Settings" },
   ];

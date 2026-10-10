@@ -176,6 +176,47 @@ export function installDevMock() {
         return false;
       case "take_pending_scan":
         return false;
+      case "network_live": {
+        const wave = (Math.sin(Date.now() / 3000) + 1.2) * 400_000;
+        return {
+          down: wave + Math.random() * 200_000,
+          up: wave / 6 + Math.random() * 30_000,
+          interfaces: ["en0"],
+          apps: a.withApps
+            ? [
+                { key: "/Applications/Google Chrome.app", name: "Google Chrome", system: false, bytesIn: wave * 0.8, bytesOut: wave / 8 },
+                { key: "system:nsurlsessiond", name: "Background downloads (nsurlsessiond)", system: true, bytesIn: 40_000, bytesOut: 1_000 },
+                { key: "/Applications/Slack.app", name: "Slack", system: false, bytesIn: 3_000, bytesOut: 900 },
+              ]
+            : null,
+        };
+      }
+      case "network_history": {
+        const { from, to, bucket } = a as { from: number; to: number; bucket: number };
+        const series = [];
+        for (let t = from; t < to; t += bucket) {
+          const h = new Date(t * 1000).getHours();
+          const busy = bucket === 3600 ? (t > now ? 0 : h >= 9 && h <= 23 ? 1 : 0.1) : 1;
+          series.push({ t, bytesIn: Math.round(busy * (bucket === 3600 ? 180e6 : 2.4e9) * (0.4 + Math.random())), bytesOut: Math.round(busy * (bucket === 3600 ? 25e6 : 0.3e9) * (0.4 + Math.random())) });
+        }
+        const scale = bucket === 3600 ? 1 : 12;
+        return {
+          series,
+          apps: [
+            { key: "/Applications/Google Chrome.app", name: "Google Chrome", system: false, bytesIn: 1.9e9 * scale, bytesOut: 210e6 * scale },
+            { key: "system:nsurlsessiond", name: "Background downloads (nsurlsessiond)", system: true, bytesIn: 640e6 * scale, bytesOut: 4e6 * scale },
+            { key: "/Applications/Slack.app", name: "Slack", system: false, bytesIn: 220e6 * scale, bytesOut: 40e6 * scale },
+            { key: "/Applications/zoom.us.app", name: "zoom.us", system: false, bytesIn: 160e6 * scale, bytesOut: 150e6 * scale },
+            { key: "system:cloudd", name: "iCloud (cloudd)", system: true, bytesIn: 90e6 * scale, bytesOut: 120e6 * scale },
+            { key: "system:mDNSResponder", name: "DNS lookups (mDNSResponder)", system: true, bytesIn: 8e6 * scale, bytesOut: 5e6 * scale },
+          ],
+        };
+      }
+      case "network_connections":
+        return [
+          { protocol: "TCP", local: "192.168.1.18:61588", remote: "142.250.183.14:443", state: "Established", bytesIn: 120000, bytesOut: 9000 },
+          { protocol: "UDP", local: "192.168.1.18:51000", remote: "142.250.183.14:443", state: "", bytesIn: 900000, bytesOut: 30000 },
+        ];
       case "hardware_report":
         return {
           battery: { cycleCount: 886, designCycles: 1000, maxCapacityMah: 5192, designCapacityMah: 7336, healthPercent: 70.8, condition: "Check Battery", chargePercent: 76, temperatureC: 31.1, isCharging: false, onPower: false, adapterWatts: null, permanentFailure: false },
