@@ -11,7 +11,8 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, WebviewWindowBuilder, Wry};
 use tidyspace_core::memory::Pressure;
 use tidyspace_core::network::{
-    identify, parse_nettop_apps, parse_nettop_connections, reverse_dns, AppTraffic, EndpointSampler, TrafficSampler,
+    identify, parse_nettop_apps, parse_nettop_connections, reverse_dns, AppTraffic, ConnectionTracker, EndpointSampler,
+    TrafficSampler,
 };
 use tidyspace_core::privacy::{self, SensorUse, SensorWatcher};
 
@@ -133,6 +134,7 @@ pub fn spawn_monitor(app: AppHandle) {
             let platform = tidyspace_core::current();
             let mut traffic = TrafficSampler::default();
             let mut endpoints = EndpointSampler::default();
+            let mut log = ConnectionTracker::default();
             spawn_name_resolver(app.clone());
             let mut sensors = SensorWatcher::default();
             if let Ok(idx) = app.state::<AppState>().reader.lock() {
@@ -182,15 +184,21 @@ pub fn spawn_monitor(app: AppHandle) {
                     let handle = app.clone();
                     let _ = app.run_on_main_thread(move || refresh_tray(&handle));
                 }
-                if tick == 2 || tick.is_multiple_of(60) {
+                // Connections: every 2 s while someone is looking at the log, else every minute.
+                let watching = now < state.net_fast_until.load(std::sync::atomic::Ordering::Relaxed);
+                if tick == 2 || tick.is_multiple_of(60) || (watching && tick.is_multiple_of(2)) {
                     if let Some(text) = platform.nettop(true) {
-                        let deltas = endpoints.sample(platform, &parse_nettop_connections(&text));
-                        if !deltas.is_empty() {
-                            if let Ok(idx) = state.reader.try_lock() {
+                        let conns = parse_nettop_connections(&text);
+                        let deltas = endpoints.sample(platform, &conns);
+                        if let Ok(idx) = state.reader.lock() {
+                            let _ = log.record(&idx, platform, &conns, now);
+                            if !deltas.is_empty() {
                                 let _ = idx.add_endpoints(now, &deltas);
                             }
                         }
                     }
+                }
+                if tick == 2 || tick.is_multiple_of(60) {
                     if let Some(csv) = platform.nettop(false) {
                         unsaved = merge_traffic(unsaved, traffic.sample(platform, &parse_nettop_apps(&csv)));
                         if !unsaved.is_empty() {

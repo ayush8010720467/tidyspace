@@ -33,6 +33,7 @@ pub fn run() {
                 grants: Mutex::new(None),
                 sensors_now: Mutex::new(Default::default()),
                 sensor_ticks: Default::default(),
+                net_fast_until: Default::default(),
             });
             shell::create_tray(app.handle())?;
             if background {
@@ -82,6 +83,8 @@ pub fn run() {
             commands::network_history,
             commands::network_connections,
             commands::network_endpoints,
+            commands::network_log,
+            commands::clear_network_log,
             commands::privacy_overview,
             commands::sensor_history,
             commands::revoke_permission,

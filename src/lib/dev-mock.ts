@@ -234,6 +234,33 @@ export function installDevMock() {
         const q = String(a.query ?? "").toLowerCase();
         return all.filter((r) => !q || [r.appName, r.host, r.provider, r.ip, r.service].some((f) => f?.toLowerCase().includes(q)));
       }
+      case "network_log": {
+        const f = a.filter as { from: number; query: string; service: string; openOnly: boolean; appKey: string | null };
+        const t = Math.floor(Date.now() / 1000);
+        const mk = (id: number, appKey: string, appName: string, ip: string, host: string | null, port: number, protocol: string, service: string, ago: number, len: number | null, inKB: number, outKB: number, pre = false) => ({
+          id, appKey, appName, system: appKey.startsWith("system:"), protocol, local: `192.168.1.18:${50000 + id}`, ip, port, host,
+          provider: host?.includes("1e100") ? "Google" : host?.includes("cloudfront") ? "Amazon CloudFront" : null, service,
+          state: len === null ? "Established" : "Closed", openedAt: t - ago, lastSeen: t, closedAt: len === null ? null : t - ago + len,
+          bytesIn: inKB * 1000, bytesOut: outKB * 1000, preexisting: pre,
+        });
+        const all = [
+          mk(9, "/Applications/Notion.app", "Notion", "104.18.22.110", null, 443, "TCP", "HTTPS", 20, null, 48, 6),
+          mk(8, "/Applications/Notion.app", "Notion", "3.33.155.12", "a6f5c1.awsglobalaccelerator.com", 443, "TCP", "HTTPS", 95, 12, 210, 18),
+          mk(7, "/Applications/Google Chrome.app", "Google Chrome", "142.250.183.14", "bom12s19-in-f14.1e100.net", 443, "UDP", "HTTPS (QUIC)", 140, null, 3200, 120),
+          mk(6, "system:mDNSResponder", "DNS lookups (mDNSResponder)", "8.8.8.8", "dns.google", 443, "TCP", "HTTPS", 200, 4, 2, 1),
+          mk(5, "/Applications/Slack.app", "Slack", "3.120.1.9", "ec2-3-120-1-9.compute.amazonaws.com", 443, "TCP", "HTTPS", 400, null, 90, 12),
+          mk(4, "/Applications/Notion.app", "Notion", "13.224.1.2", "server-13-224-1-2.bom50.r.cloudfront.net", 443, "TCP", "HTTPS", 520, 30, 1900, 3),
+          mk(3, "system:apsd", "Push notifications (apsd)", "17.242.13.6", null, 5223, "TCP", "Apple push", 900, null, 4, 2, true),
+        ].filter((r) => r.openedAt + (r.closedAt ? r.closedAt - r.openedAt : 0) >= f.from || !r.closedAt);
+        const q = (f.query || "").toLowerCase();
+        const kind = (s: string) => (s === "HTTPS" ? "https" : s === "HTTPS (QUIC)" ? "quic" : s.startsWith("DNS") ? "dns" : "other");
+        return all.filter((r) =>
+          (!q || [r.appName, r.host, r.ip, r.service, r.state].some((v) => v?.toLowerCase().includes(q))) &&
+          (!f.service || f.service === "all" || kind(r.service) === f.service) &&
+          (!f.openOnly || !r.closedAt) && (!f.appKey || r.appKey === f.appKey));
+      }
+      case "clear_network_log":
+        return 0;
       case "network_connections":
         return [
           { protocol: "TCP", local: "192.168.1.18:61588", remote: "142.250.183.14:443", state: "Established", bytesIn: 120000, bytesOut: 9000 },

@@ -311,6 +311,28 @@ CREATE TABLE IF NOT EXISTS hostnames (
 ) WITHOUT ROWID;
 ";
 
+pub(crate) const CONNECTION_LOG_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS connection_log (
+    id INTEGER PRIMARY KEY,
+    app_key TEXT NOT NULL,
+    app_name TEXT NOT NULL,
+    system INTEGER NOT NULL,
+    protocol TEXT NOT NULL,
+    local TEXT NOT NULL,
+    ip TEXT NOT NULL,
+    port INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    opened_at INTEGER NOT NULL,
+    last_seen INTEGER NOT NULL,
+    closed_at INTEGER,
+    bytes_in INTEGER NOT NULL,
+    bytes_out INTEGER NOT NULL,
+    -- Already open when recording started: its real open time is unknown.
+    preexisting INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS connection_log_seen ON connection_log (last_seen);
+";
+
 /// Splits `nettop`'s `address:port` (IPv4) or `address.port` (IPv6, which may carry a
 /// `%interface` scope) into the address and port.
 pub fn split_endpoint(addr: &str, family: u8) -> Option<(String, u16)> {
@@ -442,6 +464,112 @@ impl EndpointSampler {
         self.prev_pids = alive;
         out.into_values().collect()
     }
+}
+
+/// Turns repeated connection listings into a log: a row per connection with when it
+/// opened, its latest state and byte totals, and when it closed.
+#[derive(Default)]
+pub struct ConnectionTracker {
+    /// Open connections: (pid, protocol, local, remote) -> log row id.
+    open: HashMap<(i32, String, String, String), i64>,
+    started: bool,
+    resolver: AppResolver,
+}
+
+impl ConnectionTracker {
+    /// Applies one listing. Returns how many rows were opened, updated and closed.
+    pub fn record(
+        &mut self,
+        idx: &Index,
+        platform: &dyn PlatformApi,
+        conns: &[(i32, String, Connection)],
+        now: i64,
+    ) -> rusqlite::Result<(usize, usize, usize)> {
+        let preexisting = !self.started;
+        self.started = true;
+        let tx = idx.conn.unchecked_transaction()?;
+        let mut seen = std::collections::HashSet::new();
+        let (mut opened, mut updated) = (0, 0);
+        {
+            let mut insert = tx.prepare(
+                "INSERT INTO connection_log (app_key, app_name, system, protocol, local, ip, port, state, opened_at, last_seen,
+                     bytes_in, bytes_out, preexisting) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11, ?12)",
+            )?;
+            let mut update = tx.prepare(
+                "UPDATE connection_log SET state = ?2, last_seen = ?3, bytes_in = MAX(bytes_in, ?4), bytes_out = MAX(bytes_out, ?5)
+                 WHERE id = ?1",
+            )?;
+            for (pid, name, c) in conns {
+                let Some((ip, port)) = split_endpoint(&c.remote, c.family) else { continue };
+                if is_local_address(&ip) {
+                    continue;
+                }
+                let key = (*pid, c.protocol.clone(), c.local.clone(), c.remote.clone());
+                seen.insert(key.clone());
+                match self.open.get(&key) {
+                    Some(id) => {
+                        update.execute(params![id, c.state, now, c.bytes_in, c.bytes_out])?;
+                        updated += 1;
+                    }
+                    None => {
+                        let who = self.resolver.resolve(platform, *pid, name);
+                        insert.execute(params![
+                            who.key, who.name, who.system, c.protocol, c.local, ip, port, c.state, now, c.bytes_in, c.bytes_out,
+                            preexisting
+                        ])?;
+                        self.open.insert(key, tx.last_insert_rowid());
+                        opened += 1;
+                    }
+                }
+            }
+        }
+        let gone: Vec<i64> = self.open.iter().filter(|(k, _)| !seen.contains(*k)).map(|(_, id)| *id).collect();
+        {
+            let mut close = tx.prepare("UPDATE connection_log SET closed_at = ?2 WHERE id = ?1")?;
+            for id in &gone {
+                close.execute(params![id, now])?;
+            }
+        }
+        self.open.retain(|k, _| seen.contains(k));
+        tx.commit()?;
+        Ok((opened, updated, gone.len()))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LogRow {
+    pub id: i64,
+    pub app_key: String,
+    pub app_name: String,
+    pub system: bool,
+    pub protocol: String,
+    pub local: String,
+    pub ip: String,
+    pub port: u16,
+    pub host: Option<String>,
+    pub provider: Option<String>,
+    pub service: String,
+    pub state: String,
+    pub opened_at: i64,
+    pub last_seen: i64,
+    pub closed_at: Option<i64>,
+    pub bytes_in: u64,
+    pub bytes_out: u64,
+    pub preexisting: bool,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LogFilter {
+    pub from: i64,
+    pub to: i64,
+    pub query: String,
+    pub app_key: Option<String>,
+    /// "https", "quic", "dns", "other".
+    pub service: Option<String>,
+    pub open_only: bool,
+    pub limit: usize,
 }
 
 /// Reverse DNS for one address (blocking; call off the UI and monitor threads).
@@ -576,7 +704,81 @@ impl Index {
         let a = self.conn.execute("DELETE FROM traffic WHERE hour < ?1", [before])?;
         let b = self.conn.execute("DELETE FROM endpoints WHERE last_seen < ?1", [before])?;
         let c = self.conn.execute("DELETE FROM hostnames WHERE resolved_at < ?1", [before])?;
-        Ok(a + b + c)
+        let d = self.conn.execute("DELETE FROM connection_log WHERE last_seen < ?1", [before])?;
+        // Busy machines open many short connections: keep the log to its newest 200k rows.
+        let e = self.conn.execute(
+            "DELETE FROM connection_log WHERE id < (SELECT id FROM connection_log ORDER BY id DESC LIMIT 1 OFFSET 200000)",
+            [],
+        )?;
+        Ok(a + b + c + d + e)
+    }
+
+    /// The connection log, newest first, filtered like a browser's network panel.
+    pub fn connection_log(&self, f: &LogFilter) -> rusqlite::Result<Vec<LogRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT c.id, c.app_key, c.app_name, c.system, c.protocol, c.local, c.ip, c.port, h.host, c.state, c.opened_at,
+                    c.last_seen, c.closed_at, c.bytes_in, c.bytes_out, c.preexisting
+             FROM connection_log c LEFT JOIN hostnames h ON h.ip = c.ip
+             WHERE c.last_seen >= ?1 AND c.opened_at < ?2 AND (?3 IS NULL OR c.app_key = ?3) AND (?4 = 0 OR c.closed_at IS NULL)
+             ORDER BY c.opened_at DESC, c.id DESC",
+        )?;
+        let q = f.query.trim().to_lowercase();
+        let limit = if f.limit == 0 { 1000 } else { f.limit.min(5000) };
+        let rows = stmt.query_map(params![f.from, f.to, f.app_key, f.open_only], |r| {
+            let host: Option<String> = r.get(8)?;
+            let port: u16 = r.get(7)?;
+            let protocol: String = r.get(4)?;
+            Ok(LogRow {
+                id: r.get(0)?,
+                app_key: r.get(1)?,
+                app_name: r.get(2)?,
+                system: r.get(3)?,
+                service: service_for(port, &protocol).to_string(),
+                provider: host.as_deref().and_then(provider_for).map(String::from),
+                protocol,
+                local: r.get(5)?,
+                ip: r.get(6)?,
+                port,
+                host,
+                state: r.get(9)?,
+                opened_at: r.get(10)?,
+                last_seen: r.get(11)?,
+                closed_at: r.get(12)?,
+                bytes_in: r.get(13)?,
+                bytes_out: r.get(14)?,
+                preexisting: r.get(15)?,
+            })
+        })?;
+        let service_ok = |r: &LogRow| match f.service.as_deref() {
+            None | Some("") | Some("all") => true,
+            Some("https") => r.service == "HTTPS",
+            Some("quic") => r.service == "HTTPS (QUIC)",
+            Some("dns") => r.service.starts_with("DNS"),
+            Some("other") => !(r.service.starts_with("HTTPS") || r.service.starts_with("DNS")),
+            Some(_) => true,
+        };
+        let mut out = Vec::new();
+        for r in rows {
+            let r = r?;
+            let text_ok = q.is_empty()
+                || [Some(&r.app_name), r.host.as_ref(), r.provider.as_ref(), Some(&r.ip), Some(&r.service), Some(&r.state)]
+                    .into_iter()
+                    .flatten()
+                    .any(|v| v.to_lowercase().contains(&q))
+                || r.port.to_string() == q;
+            if text_ok && service_ok(&r) {
+                out.push(r);
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Removes closed connections from the log (open ones keep being tracked).
+    pub fn clear_connection_log(&self) -> rusqlite::Result<usize> {
+        self.conn.execute("DELETE FROM connection_log WHERE closed_at IS NOT NULL", [])
     }
 
     /// Records servers apps talked to since the previous sample.
@@ -860,6 +1062,63 @@ tcp4 192.168.1.5:61002<->52.1.2.3:5432,SynSent,0,0,
         assert_eq!(idx.endpoints(0, 2000, "443", 10).unwrap().len(), 1, "matches port");
         assert!(idx.endpoints(0, 2000, "slack", 10).unwrap().is_empty());
         assert!(idx.endpoints(1100, 2000, "", 10).unwrap().is_empty(), "outside the period");
+    }
+
+    #[test]
+    fn connection_log_opens_updates_and_closes() {
+        let f = Fake;
+        let idx = Index::open_in_memory().unwrap();
+        let mut t = ConnectionTracker::default();
+        let conn = |local: &str, remote: &str, state: &str, i, o| Connection {
+            protocol: "TCP".into(),
+            family: 4,
+            local: local.into(),
+            remote: remote.into(),
+            state: state.into(),
+            bytes_in: i,
+            bytes_out: o,
+        };
+        let chrome = |c: Connection| (10, "Google Chrome".to_string(), c);
+
+        // Already open when recording starts.
+        t.record(&idx, &f, &[chrome(conn("192.168.1.5:50000", "142.250.1.1:443", "Established", 100, 10))], 1000).unwrap();
+        // A new one opens, the first grows; a local one is ignored.
+        let (o, u, c) = t
+            .record(
+                &idx,
+                &f,
+                &[
+                    chrome(conn("192.168.1.5:50000", "142.250.1.1:443", "Established", 900, 40)),
+                    chrome(conn("192.168.1.5:50001", "104.18.22.110:443", "SynSent", 0, 0)),
+                    chrome(conn("192.168.1.5:50002", "192.168.1.1:53", "", 5, 5)),
+                ],
+                1002,
+            )
+            .unwrap();
+        assert_eq!((o, u, c), (1, 1, 0));
+        // The first closes.
+        let (_, _, c) =
+            t.record(&idx, &f, &[chrome(conn("192.168.1.5:50001", "104.18.22.110:443", "Established", 3000, 200))], 1004).unwrap();
+        assert_eq!(c, 1);
+
+        let all = idx.connection_log(&LogFilter { from: 0, to: 2000, ..Default::default() }).unwrap();
+        assert_eq!(all.len(), 2);
+        let first = all.iter().find(|r| r.ip == "142.250.1.1").unwrap();
+        assert!(first.preexisting);
+        assert_eq!((first.bytes_in, first.closed_at), (900, Some(1004)));
+        let second = all.iter().find(|r| r.ip == "104.18.22.110").unwrap();
+        assert!(!second.preexisting);
+        assert_eq!((second.opened_at, second.state.as_str(), second.bytes_in, second.closed_at), (1002, "Established", 3000, None));
+        assert_eq!(all[0].id, second.id, "newest first");
+
+        let open = idx.connection_log(&LogFilter { from: 0, to: 2000, open_only: true, ..Default::default() }).unwrap();
+        assert_eq!(open.len(), 1);
+        let found = idx.connection_log(&LogFilter { from: 0, to: 2000, query: "104.18".into(), ..Default::default() }).unwrap();
+        assert_eq!(found.len(), 1);
+        let dns = idx.connection_log(&LogFilter { from: 0, to: 2000, service: Some("dns".into()), ..Default::default() }).unwrap();
+        assert!(dns.is_empty());
+        assert_eq!(idx.clear_connection_log().unwrap(), 1, "closed rows only");
+        assert_eq!(idx.connection_log(&LogFilter { from: 0, to: 2000, ..Default::default() }).unwrap().len(), 1);
     }
 
     #[test]

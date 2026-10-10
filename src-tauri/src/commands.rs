@@ -9,7 +9,7 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 use tidyspace_core::memory::{MemorySampler, MemorySnapshot, QuitResult};
 use tidyspace_core::network::{
-    interface_kind, parse_nettop_apps, parse_nettop_connections, AppResolver, AppTraffic, Connection, EndpointRow, RateMeter,
+    interface_kind, parse_nettop_apps, parse_nettop_connections, AppResolver, AppTraffic, Connection, EndpointRow, LogFilter, LogRow, RateMeter,
     TrafficPoint, TrafficSampler,
 };
 use tidyspace_core::privacy::{self as privacy, Grant, PermissionEvent, RawGrant, SensorReading, SensorSession, SensorUse};
@@ -46,6 +46,8 @@ pub struct AppState {
     pub sensors_now: Mutex<(SensorReading, Vec<SensorUse>)>,
     /// Readings taken so far (the Privacy page shows monitoring is alive).
     pub sensor_ticks: std::sync::atomic::AtomicU64,
+    /// Until when (seconds) connections are sampled every 2 s: someone is watching the log.
+    pub net_fast_until: std::sync::atomic::AtomicI64,
 }
 
 #[derive(Default)]
@@ -312,6 +314,18 @@ pub fn network_history(state: State<AppState>, from: i64, to: i64, bucket: i64) 
 #[tauri::command(async)]
 pub fn network_endpoints(state: State<AppState>, from: i64, to: i64, query: String) -> Result<Vec<EndpointRow>, String> {
     state.reader.lock().unwrap().endpoints(from, to, &query, 500).map_err(err)
+}
+
+/// The connection log. Each call also keeps 2-second sampling on for a few seconds.
+#[tauri::command(async)]
+pub fn network_log(state: State<AppState>, filter: LogFilter) -> Result<Vec<LogRow>, String> {
+    state.net_fast_until.store(tidyspace_core::index_now() + 6, Relaxed);
+    state.reader.lock().unwrap().connection_log(&filter).map_err(err)
+}
+
+#[tauri::command(async)]
+pub fn clear_network_log(state: State<AppState>) -> Result<usize, String> {
+    state.reader.lock().unwrap().clear_connection_log().map_err(err)
 }
 
 /// Open connections of one app (by its key), excluding listeners and local traffic.

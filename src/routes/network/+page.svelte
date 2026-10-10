@@ -5,6 +5,9 @@
   import ColumnChart from "$lib/components/ColumnChart.svelte";
   import LineChart from "$lib/components/LineChart.svelte";
   import ServersByApp from "$lib/components/ServersByApp.svelte";
+  import ConnectionLog from "$lib/components/ConnectionLog.svelte";
+
+  let tab = $state<"usage" | "log">("usage");
   import StatTile from "$lib/components/StatTile.svelte";
 
   const WINDOW = 60; // seconds of live history
@@ -98,6 +101,15 @@
     <h1>Network</h1>
     <p class="sub">Which apps use your connection, and how much. Recorded on this Mac only, from when TidySpace was installed.</p>
   </header>
+
+  <div class="tabs" role="tablist">
+    <button role="tab" aria-selected={tab === "usage"} class:on={tab === "usage"} onclick={() => (tab = "usage")}>Usage</button>
+    <button role="tab" aria-selected={tab === "log"} class:on={tab === "log"} onclick={() => (tab = "log")}>Connections log</button>
+  </div>
+
+  {#if tab === "log"}
+    <ConnectionLog />
+  {:else}
 
   <section class="card live">
     <div class="tiles">
@@ -198,6 +210,7 @@
   </section>
 
   <ServersByApp from={bounds(range).from} to={bounds(range).to} />
+  {/if}
 </div>
 
 <style>
@@ -220,6 +233,25 @@
     margin: 4px 0 0;
     color: var(--text-muted);
     font-size: 13px;
+  }
+  .tabs {
+    display: flex;
+    gap: 4px;
+    border-bottom: 1px solid var(--gridline);
+  }
+  .tabs button {
+    border: none;
+    background: none;
+    color: var(--text-secondary);
+    padding: 6px 12px;
+    font-size: 13px;
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+  }
+  .tabs button.on {
+    color: var(--text-primary);
+    border-bottom-color: var(--accent);
+    font-weight: 600;
   }
   .card {
     background: var(--surface-1);

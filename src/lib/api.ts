@@ -349,6 +349,37 @@ export interface EndpointRow {
   bytesOut: number;
 }
 
+export interface LogRow {
+  id: number;
+  appKey: string;
+  appName: string;
+  system: boolean;
+  protocol: string;
+  local: string;
+  ip: string;
+  port: number;
+  host: string | null;
+  provider: string | null;
+  service: string;
+  state: string;
+  openedAt: number;
+  lastSeen: number;
+  closedAt: number | null;
+  bytesIn: number;
+  bytesOut: number;
+  preexisting: boolean;
+}
+
+export interface LogFilter {
+  from: number;
+  to: number;
+  query: string;
+  appKey: string | null;
+  service: string | null;
+  openOnly: boolean;
+  limit: number;
+}
+
 export type ScanEvent =
   | { kind: "progress"; files: number; dirs: number; bytes: number; current: string }
   | { kind: "done"; summary: ScanSummary | null }
@@ -390,6 +421,9 @@ export const networkHistory = (from: number, to: number, bucket: number) =>
   invoke<NetworkHistory>("network_history", { from: secs(from), to: secs(to), bucket: secs(bucket) });
 export const networkEndpoints = (from: number, to: number, query: string) =>
   invoke<EndpointRow[]>("network_endpoints", { from: secs(from), to: secs(to), query });
+export const networkLog = (f: LogFilter) =>
+  invoke<LogRow[]>("network_log", { filter: { ...f, from: secs(f.from), to: secs(f.to) } });
+export const clearNetworkLog = () => invoke<number>("clear_network_log");
 export const networkConnections = (appKey: string) => invoke<Connection[]>("network_connections", { appKey });
 export const cancelDuplicates = () => invoke<void>("cancel_duplicates");
 export const replaceWithClones = (keep: string, extras: string[]) =>
