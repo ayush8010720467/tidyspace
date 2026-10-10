@@ -64,7 +64,9 @@ MENU_BAR_CPU_BUDGET=0.5
 cpu_secs() { ps -o cputime= -p "$1" | awk -F: '{ s = 0; for (i = 1; i <= NF; i++) s = s * 60 + $i; print s }'; }
 "$app/Contents/MacOS/tidyspace" --background &
 bg=$!
-sleep 5
+# Let start-up work finish (first framework loads, naming servers, permission import):
+# the budget is for steady-state idle.
+sleep 45
 cpu0=$(cpu_secs "$bg")
 sleep "$IDLE_SECS"
 cpu1=$(cpu_secs "$bg")

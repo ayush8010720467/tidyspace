@@ -971,24 +971,34 @@ mod attached {
     }
 
     pub fn power() -> Vec<Device> {
-        let Ok(out) = std::process::Command::new("/usr/sbin/ioreg").args(["-rn", "AppleSmartBattery"]).output() else {
-            return Vec::new();
-        };
-        let text = String::from_utf8_lossy(&out.stdout);
-        match crate::hardware::parse_ioreg_battery(&text) {
-            Some(b) if b.on_power => {
-                let watts = b.adapter_watts.map(|w| format!("{w} W")).unwrap_or_else(|| "connected".into());
-                vec![Device {
-                    kind: DeviceKind::Power,
-                    key: format!("power:{}", b.adapter_watts.unwrap_or(0)),
-                    name: format!("Power adapter ({watts})"),
-                    vendor: None,
-                    details: if b.is_charging { "Charging".into() } else { "Not charging".into() },
-                    built_in: false,
-                }]
-            }
-            _ => Vec::new(),
+        // IOKit's power-source API: no subprocess, microseconds.
+        #[link(name = "IOKit", kind = "framework")]
+        extern "C" {
+            fn IOPSCopyExternalPowerAdapterDetails() -> CFTypeRef;
         }
+        #[link(name = "CoreFoundation", kind = "framework")]
+        extern "C" {
+            fn CFDictionaryGetValue(dict: CFTypeRef, key: CFTypeRef) -> CFTypeRef;
+        }
+        let details = Cf(unsafe { IOPSCopyExternalPowerAdapterDetails() });
+        if details.0.is_null() {
+            return Vec::new(); // on battery, or a desktop Mac
+        }
+        let key = cfstr("Watts");
+        let v = unsafe { CFDictionaryGetValue(details.0, key.0) }; // borrowed
+        let mut watts: i64 = 0;
+        if !v.is_null() && unsafe { CFGetTypeID(v) } == unsafe { CFNumberGetTypeID() } {
+            unsafe { CFNumberGetValue(v, 4, (&mut watts as *mut i64).cast()) };
+        }
+        let label = if watts > 0 { format!("{watts} W") } else { "connected".into() };
+        vec![Device {
+            kind: DeviceKind::Power,
+            key: format!("power:{watts}"),
+            name: format!("Power adapter ({label})"),
+            vendor: None,
+            details: String::new(),
+            built_in: false,
+        }]
     }
 
     pub fn bluetooth() -> Option<Vec<Device>> {

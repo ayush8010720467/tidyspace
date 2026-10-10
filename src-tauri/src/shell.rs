@@ -188,21 +188,25 @@ pub fn spawn_monitor(app: AppHandle) {
                 if tick.is_multiple_of(3) {
                     state.sampler.lock().unwrap().note_frontmost(platform, now);
                 }
-                // Devices: most kinds every 5 s; the charger every 30 s; Bluetooth (0.3 s to read) every 60 s.
-                let kinds: &[DeviceKind] = if tick == 1 {
-                    &DeviceKind::ALL
-                } else if tick.is_multiple_of(60) {
-                    &[DeviceKind::Usb, DeviceKind::Storage, DeviceKind::Display, DeviceKind::Audio, DeviceKind::Network, DeviceKind::Power, DeviceKind::Bluetooth]
-                } else if tick.is_multiple_of(30) {
-                    &[DeviceKind::Usb, DeviceKind::Storage, DeviceKind::Display, DeviceKind::Audio, DeviceKind::Network, DeviceKind::Power]
-                } else if tick.is_multiple_of(5) {
-                    &[DeviceKind::Usb, DeviceKind::Storage, DeviceKind::Display, DeviceKind::Audio, DeviceKind::Network]
-                } else {
-                    &[]
-                };
-                for kind in kinds {
-                    let Some(reading) = platform.devices(*kind) else { continue };
-                    let changes = state.reader.lock().ok().and_then(|idx| devices.update(&idx, *kind, reading, now).ok()).unwrap_or_default();
+                // Devices: cheap kinds every 5 s. Bluetooth costs ~0.4 s to read, so it's read
+                // every 3 minutes, and right away when the audio devices change (that's where
+                // headphones show up first).
+                let mut kinds: Vec<DeviceKind> = Vec::new();
+                if tick == 1 || tick.is_multiple_of(5) {
+                    kinds.extend([DeviceKind::Usb, DeviceKind::Storage, DeviceKind::Display, DeviceKind::Audio, DeviceKind::Network, DeviceKind::Power]);
+                }
+                if tick == 1 || tick.is_multiple_of(180) {
+                    kinds.push(DeviceKind::Bluetooth);
+                }
+                let mut i = 0;
+                while i < kinds.len() {
+                    let kind = kinds[i];
+                    i += 1;
+                    let Some(reading) = platform.devices(kind) else { continue };
+                    let changes = state.reader.lock().ok().and_then(|idx| devices.update(&idx, kind, reading, now).ok()).unwrap_or_default();
+                    if kind == DeviceKind::Audio && !changes.is_empty() && !kinds.contains(&DeviceKind::Bluetooth) {
+                        kinds.push(DeviceKind::Bluetooth);
+                    }
                     for c in changes {
                         if let Change::New(d) = c {
                             if !d.built_in {
