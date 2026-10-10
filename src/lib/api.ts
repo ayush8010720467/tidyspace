@@ -363,11 +363,15 @@ export const takePendingScan = () => invoke<boolean>("take_pending_scan");
 export const hardwareReport = () => invoke<HardwareReport>("hardware_report");
 export const openPrivacySettings = (pane: string) => invoke<void>("open_privacy_settings", { pane });
 export const privacyOverview = () => invoke<PrivacyOverview>("privacy_overview");
-export const sensorHistory = (from: number, to: number) => invoke<SensorSession[]>("sensor_history", { from, to });
+/** The backend takes whole seconds; JS time math produces fractions. */
+const secs = (t: number) => Math.floor(t);
+
+export const sensorHistory = (from: number, to: number) =>
+  invoke<SensorSession[]>("sensor_history", { from: secs(from), to: secs(to) });
 export const revokePermission = (service: string, client: string) => invoke<boolean>("revoke_permission", { service, client });
 export const networkLive = (withApps: boolean) => invoke<NetworkLive>("network_live", { withApps });
 export const networkHistory = (from: number, to: number, bucket: number) =>
-  invoke<NetworkHistory>("network_history", { from, to, bucket });
+  invoke<NetworkHistory>("network_history", { from: secs(from), to: secs(to), bucket: secs(bucket) });
 export const networkConnections = (appKey: string) => invoke<Connection[]>("network_connections", { appKey });
 export const cancelDuplicates = () => invoke<void>("cancel_duplicates");
 export const replaceWithClones = (keep: string, extras: string[]) =>

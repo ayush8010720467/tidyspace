@@ -153,6 +153,12 @@ const startup = [
 
 export function installDevMock() {
   mockIPC((cmd, args) => {
+    // Like Tauri's Rust side: integer arguments must be integers.
+    for (const [k, v] of Object.entries((args ?? {}) as Record<string, unknown>)) {
+      if (typeof v === "number" && ["from", "to", "bucket", "id", "dir"].includes(k) && !Number.isInteger(v)) {
+        throw new Error(`invalid args \`${k}\` for command \`${cmd}\`: invalid type: floating point \`${v}\`, expected i64`);
+      }
+    }
     const a = (args ?? {}) as Record<string, unknown>;
     switch (cmd) {
       case "volume_info":
