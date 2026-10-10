@@ -328,6 +328,9 @@ export interface PrivacyOverview {
   micOn: boolean;
   camerasVisible: boolean;
   inUse: SensorUse[];
+  appPath: string;
+  monitoring: boolean;
+  accessError: string | null;
 }
 
 export type ScanEvent =

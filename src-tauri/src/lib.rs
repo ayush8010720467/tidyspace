@@ -12,6 +12,10 @@ pub fn run() {
     let background = std::env::args().any(|a| a == "--background");
 
     let app = tauri::Builder::default()
+        // A second launch (Dock, Spotlight, a newer build) hands over to the running app.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            let _ = shell::show_main(app);
+        }))
         .setup(move |app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
@@ -28,6 +32,7 @@ pub fn run() {
                 net_live: Mutex::new(Default::default()),
                 grants: Mutex::new(None),
                 sensors_now: Mutex::new(Default::default()),
+                sensor_ticks: Default::default(),
             });
             shell::create_tray(app.handle())?;
             if background {

@@ -222,6 +222,9 @@ export function installDevMock() {
           service, serviceLabel, anchor, client, appName, status, changedAt: now - daysAgo * day, canRevoke: !client.startsWith("/"), lastUsed,
         });
         return {
+          appPath: "/Applications/TidySpace.app",
+          monitoring: true,
+          accessError: null,
           fullAccess: true,
           cameraOn: true,
           micOn: true,

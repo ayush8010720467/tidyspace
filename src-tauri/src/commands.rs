@@ -44,6 +44,8 @@ pub struct AppState {
     pub grants: Mutex<Option<Vec<RawGrant>>>,
     /// Latest camera/microphone reading and who's using them.
     pub sensors_now: Mutex<(SensorReading, Vec<SensorUse>)>,
+    /// Readings taken so far (the Privacy page shows monitoring is alive).
+    pub sensor_ticks: std::sync::atomic::AtomicU64,
 }
 
 #[derive(Default)]
@@ -349,13 +351,28 @@ pub struct PrivacyOverview {
     /// macOS lets TidySpace see the cameras (needs camera access).
     pub cameras_visible: bool,
     pub in_use: Vec<SensorUse>,
+    /// Where this running copy of TidySpace lives: macOS grants access per copy.
+    pub app_path: String,
+    /// The background monitor has taken at least one camera/mic reading.
+    pub monitoring: bool,
+    /// Why the permission list can't be read, when it can't.
+    pub access_error: Option<String>,
 }
 
 #[tauri::command(async)]
 pub fn privacy_overview(state: State<AppState>) -> Result<PrivacyOverview, String> {
     let platform = tidyspace_core::current();
-    let raw = privacy::read_all_grants(&scanner::home_dir());
+    let home = scanner::home_dir();
+    let raw = privacy::read_all_grants(&home);
     let full_access = raw.is_some();
+    let access_error = if full_access {
+        None
+    } else {
+        Some(match privacy::read_tcc(&privacy::tcc_paths(&home)[0].0, false) {
+            Err(e) => e.to_string(),
+            Ok(_) => "unknown".into(),
+        })
+    };
     let raw = raw.unwrap_or_default();
     let grants = privacy::present(&raw, platform);
     let idx = state.reader.lock().unwrap();
@@ -385,7 +402,15 @@ pub fn privacy_overview(state: State<AppState>) -> Result<PrivacyOverview, Strin
         })
         .collect();
     let (reading, in_use) = state.sensors_now.lock().unwrap().clone();
+    let app_path = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.ancestors().find(|a| a.extension().is_some_and(|e| e == "app")).map(|a| a.to_path_buf()))
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
     Ok(PrivacyOverview {
+        app_path,
+        monitoring: state.sensor_ticks.load(Relaxed) > 0,
+        access_error,
         full_access,
         grants: rows,
         events,

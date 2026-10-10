@@ -117,6 +117,23 @@
       {/each}
     </section>
 
+    <!-- Status line: makes "why isn't this working" answerable at a glance. -->
+    <ul class="status-list">
+      <li class:ok={data.monitoring}>
+        <span class="mark" aria-hidden="true">{data.monitoring ? "✓" : "!"}</span>
+        Microphone monitoring {data.monitoring ? "is running" : "hasn't started yet"}
+      </li>
+      <li class:ok={data.camerasVisible}>
+        <span class="mark" aria-hidden="true">{data.camerasVisible ? "✓" : "!"}</span>
+        Camera monitoring {data.camerasVisible ? "is running" : "needs camera access (below)"}
+      </li>
+      <li class:ok={data.fullAccess}>
+        <span class="mark" aria-hidden="true">{data.fullAccess ? "✓" : "!"}</span>
+        Permission list {data.fullAccess ? "readable" : "needs Full Disk Access for this copy of TidySpace"}
+        <span class="path">{data.appPath}</span>
+      </li>
+    </ul>
+
     {#if !data.camerasVisible}
       <div class="hint">
         <span>
@@ -147,9 +164,11 @@
       <section class="card">
         <h2>Who has which permission</h2>
         <p class="explain">
-          macOS keeps its permission list private until TidySpace has Full Disk Access. Camera and microphone tracking above
-          works without it.
+          macOS keeps its permission list private until TidySpace has Full Disk Access. Turn it on for
+          <strong>{data.appPath || "TidySpace"}</strong>. macOS grants access per copy of the app, so if you've moved or
+          rebuilt it, remove the old entry and add this one. Camera and microphone tracking above works without it.
         </p>
+        {#if data.accessError}<p class="explain">macOS said: {data.accessError}</p>{/if}
         <button class="btn" onclick={() => openFullDiskAccess()}>Open Full Disk Access settings</button>
       </section>
     {:else}
@@ -277,6 +296,40 @@
   .chip.on .dot {
     background: var(--status-good);
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-good) 30%, transparent);
+  }
+  .status-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+  .status-list li {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+  .mark {
+    display: inline-grid;
+    place-items: center;
+    width: 15px;
+    height: 15px;
+    border-radius: 50%;
+    font-size: 9px;
+    font-weight: 700;
+    background: var(--status-warning);
+    color: #0b0b0b;
+  }
+  .ok .mark {
+    background: var(--status-good);
+    color: #fff;
+  }
+  .path {
+    color: var(--text-muted);
+    font-family: ui-monospace, Menlo, monospace;
+    font-size: 11px;
   }
   .hint {
     display: flex;

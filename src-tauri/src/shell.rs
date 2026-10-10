@@ -145,6 +145,7 @@ pub fn spawn_monitor(app: AppHandle) {
 
                 if tick.is_multiple_of(2) {
                     let reading = platform.sensors();
+                    state.sensor_ticks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let candidates = if reading.camera_on { camera_candidates(platform, &state) } else { Vec::new() };
                     let (started, ended) = sensors.update(&reading, platform, &candidates, now);
                     if !started.is_empty() || !ended.is_empty() {
