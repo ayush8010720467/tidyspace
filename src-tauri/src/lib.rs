@@ -81,6 +81,7 @@ pub fn run() {
             commands::network_live,
             commands::network_history,
             commands::network_connections,
+            commands::network_endpoints,
             commands::privacy_overview,
             commands::sensor_history,
             commands::revoke_permission,

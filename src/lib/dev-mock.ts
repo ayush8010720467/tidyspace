@@ -218,6 +218,22 @@ export function installDevMock() {
           ],
         };
       }
+      case "network_endpoints": {
+        const e = (appKey: string, appName: string, ip: string, host: string | null, provider: string | null, service: string, inMB: number, outMB: number, agoMin: number) => ({
+          appKey, appName, system: appKey.startsWith("system:"), ip, port: 443, protocol: "TCP", host, provider, service,
+          firstSeen: now - 3 * day, lastSeen: now - agoMin * 60, bytesIn: inMB * 1e6, bytesOut: outMB * 1e6,
+        });
+        const all = [
+          e("/Applications/Notion.app", "Notion", "104.18.22.110", null, null, "HTTPS", 180, 22, 2),
+          e("/Applications/Notion.app", "Notion", "3.33.155.12", "a6f5c1d9c2a1b.awsglobalaccelerator.com", null, "HTTPS", 40, 6, 1),
+          e("/Applications/Notion.app", "Notion", "13.224.1.2", "server-13-224-1-2.bom50.r.cloudfront.net", "Amazon CloudFront", "HTTPS", 95, 1, 30),
+          e("/Applications/Google Chrome.app", "Google Chrome", "142.250.183.14", "bom12s19-in-f14.1e100.net", "Google", "HTTPS (QUIC)", 900, 40, 0),
+          e("/Applications/Slack.app", "Slack", "3.120.1.9", "ec2-3-120-1-9.eu-central-1.compute.amazonaws.com", "Amazon Web Services", "HTTPS", 60, 9, 5),
+          e("system:apsd", "Push notifications (apsd)", "17.242.13.6", null, null, "Apple push", 0.2, 0.1, 1),
+        ];
+        const q = String(a.query ?? "").toLowerCase();
+        return all.filter((r) => !q || [r.appName, r.host, r.provider, r.ip, r.service].some((f) => f?.toLowerCase().includes(q)));
+      }
       case "network_connections":
         return [
           { protocol: "TCP", local: "192.168.1.18:61588", remote: "142.250.183.14:443", state: "Established", bytesIn: 120000, bytesOut: 9000 },

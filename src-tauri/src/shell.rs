@@ -10,7 +10,9 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, WebviewWindowBuilder, Wry};
 use tidyspace_core::memory::Pressure;
-use tidyspace_core::network::{identify, parse_nettop_apps, AppTraffic, TrafficSampler};
+use tidyspace_core::network::{
+    identify, parse_nettop_apps, parse_nettop_connections, reverse_dns, AppTraffic, EndpointSampler, TrafficSampler,
+};
 use tidyspace_core::privacy::{self, SensorUse, SensorWatcher};
 
 const TRAY_ID: &str = "main";
@@ -130,6 +132,8 @@ pub fn spawn_monitor(app: AppHandle) {
         .spawn(move || {
             let platform = tidyspace_core::current();
             let mut traffic = TrafficSampler::default();
+            let mut endpoints = EndpointSampler::default();
+            spawn_name_resolver(app.clone());
             let mut sensors = SensorWatcher::default();
             if let Ok(idx) = app.state::<AppState>().reader.lock() {
                 let _ = idx.close_stale_sessions(tidyspace_core::index_now());
@@ -179,6 +183,14 @@ pub fn spawn_monitor(app: AppHandle) {
                     let _ = app.run_on_main_thread(move || refresh_tray(&handle));
                 }
                 if tick == 2 || tick.is_multiple_of(60) {
+                    if let Some(text) = platform.nettop(true) {
+                        let deltas = endpoints.sample(platform, &parse_nettop_connections(&text));
+                        if !deltas.is_empty() {
+                            if let Ok(idx) = state.reader.try_lock() {
+                                let _ = idx.add_endpoints(now, &deltas);
+                            }
+                        }
+                    }
                     if let Some(csv) = platform.nettop(false) {
                         unsaved = merge_traffic(unsaved, traffic.sample(platform, &parse_nettop_apps(&csv)));
                         if !unsaved.is_empty() {
@@ -199,6 +211,25 @@ pub fn spawn_monitor(app: AppHandle) {
             }
         })
         .expect("spawn monitor thread");
+}
+
+/// Names server addresses with reverse DNS, slowly (10 every 15 s) and off the monitor
+/// thread, since a lookup can block for seconds. Results are cached in the database.
+fn spawn_name_resolver(app: AppHandle) {
+    std::thread::Builder::new()
+        .name("resolver".into())
+        .spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(15));
+            let state = app.state::<AppState>();
+            let ips = state.reader.lock().ok().and_then(|idx| idx.unresolved_ips(10).ok()).unwrap_or_default();
+            for ip in ips {
+                let host = reverse_dns(&ip);
+                if let Ok(idx) = state.reader.lock() {
+                    let _ = idx.set_hostname(&ip, host.as_deref(), tidyspace_core::index_now());
+                }
+            }
+        })
+        .expect("spawn resolver thread");
 }
 
 /// Apps allowed to use the camera, the frontmost one first: who probably turned it on.

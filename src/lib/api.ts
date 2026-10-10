@@ -333,6 +333,22 @@ export interface PrivacyOverview {
   accessError: string | null;
 }
 
+export interface EndpointRow {
+  appKey: string;
+  appName: string;
+  system: boolean;
+  ip: string;
+  port: number;
+  protocol: string;
+  host: string | null;
+  provider: string | null;
+  service: string;
+  firstSeen: number;
+  lastSeen: number;
+  bytesIn: number;
+  bytesOut: number;
+}
+
 export type ScanEvent =
   | { kind: "progress"; files: number; dirs: number; bytes: number; current: string }
   | { kind: "done"; summary: ScanSummary | null }
@@ -372,6 +388,8 @@ export const revokePermission = (service: string, client: string) => invoke<bool
 export const networkLive = (withApps: boolean) => invoke<NetworkLive>("network_live", { withApps });
 export const networkHistory = (from: number, to: number, bucket: number) =>
   invoke<NetworkHistory>("network_history", { from: secs(from), to: secs(to), bucket: secs(bucket) });
+export const networkEndpoints = (from: number, to: number, query: string) =>
+  invoke<EndpointRow[]>("network_endpoints", { from: secs(from), to: secs(to), query });
 export const networkConnections = (appKey: string) => invoke<Connection[]>("network_connections", { appKey });
 export const cancelDuplicates = () => invoke<void>("cancel_duplicates");
 export const replaceWithClones = (keep: string, extras: string[]) =>

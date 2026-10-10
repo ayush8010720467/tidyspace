@@ -4,6 +4,7 @@
   import { formatBytes, formatRate } from "$lib/format";
   import ColumnChart from "$lib/components/ColumnChart.svelte";
   import LineChart from "$lib/components/LineChart.svelte";
+  import ServersByApp from "$lib/components/ServersByApp.svelte";
   import StatTile from "$lib/components/StatTile.svelte";
 
   const WINDOW = 60; // seconds of live history
@@ -195,6 +196,8 @@
       <p class="legend"><span class="swatch" style:background="var(--series-1)"></span>Downloaded <span class="swatch" style:background="var(--series-2)"></span>Uploaded</p>
     {/if}
   </section>
+
+  <ServersByApp from={bounds(range).from} to={bounds(range).to} />
 </div>
 
 <style>

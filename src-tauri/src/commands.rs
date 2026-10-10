@@ -9,7 +9,7 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 use tidyspace_core::memory::{MemorySampler, MemorySnapshot, QuitResult};
 use tidyspace_core::network::{
-    interface_kind, parse_nettop_apps, parse_nettop_connections, AppResolver, AppTraffic, Connection, RateMeter,
+    interface_kind, parse_nettop_apps, parse_nettop_connections, AppResolver, AppTraffic, Connection, EndpointRow, RateMeter,
     TrafficPoint, TrafficSampler,
 };
 use tidyspace_core::privacy::{self as privacy, Grant, PermissionEvent, RawGrant, SensorReading, SensorSession, SensorUse};
@@ -306,6 +306,12 @@ pub fn network_history(state: State<AppState>, from: i64, to: i64, bucket: i64) 
         series: idx.traffic_series(from, to, bucket).map_err(err)?,
         apps: idx.top_traffic_apps(from, to, 20).map_err(err)?,
     })
+}
+
+/// Servers apps talked to in a period, searchable by app, host, provider, IP or port.
+#[tauri::command(async)]
+pub fn network_endpoints(state: State<AppState>, from: i64, to: i64, query: String) -> Result<Vec<EndpointRow>, String> {
+    state.reader.lock().unwrap().endpoints(from, to, &query, 500).map_err(err)
 }
 
 /// Open connections of one app (by its key), excluding listeners and local traffic.

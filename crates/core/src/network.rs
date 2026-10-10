@@ -74,6 +74,9 @@ pub fn parse_nettop_apps(csv: &str) -> Vec<NettopRow> {
 #[serde(rename_all = "camelCase")]
 pub struct Connection {
     pub protocol: String,
+    /// 4 or 6. IPv6 addresses carry their port after a `.`, IPv4 after a `:`.
+    #[serde(skip)]
+    pub family: u8,
     pub local: String,
     pub remote: String,
     pub state: String,
@@ -104,6 +107,7 @@ pub fn parse_nettop_connections(text: &str) -> Vec<(i32, String, Connection)> {
                 name,
                 Connection {
                     protocol: proto.trim_end_matches(['4', '6']).to_uppercase(),
+                    family: if proto.ends_with('6') { 6 } else { 4 },
                     local: local.to_string(),
                     remote: remote.to_string(),
                     state,
@@ -285,6 +289,232 @@ impl RateMeter {
     }
 }
 
+pub(crate) const ENDPOINTS_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS endpoints (
+    app_key TEXT NOT NULL,
+    app_name TEXT NOT NULL,
+    system INTEGER NOT NULL,
+    ip TEXT NOT NULL,
+    port INTEGER NOT NULL,
+    protocol TEXT NOT NULL,
+    first_seen INTEGER NOT NULL,
+    last_seen INTEGER NOT NULL,
+    bytes_in INTEGER NOT NULL,
+    bytes_out INTEGER NOT NULL,
+    PRIMARY KEY (app_key, ip, port, protocol)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS endpoints_seen ON endpoints (last_seen);
+CREATE TABLE IF NOT EXISTS hostnames (
+    ip TEXT PRIMARY KEY,
+    host TEXT,
+    resolved_at INTEGER NOT NULL
+) WITHOUT ROWID;
+";
+
+/// Splits `nettop`'s `address:port` (IPv4) or `address.port` (IPv6, which may carry a
+/// `%interface` scope) into the address and port.
+pub fn split_endpoint(addr: &str, family: u8) -> Option<(String, u16)> {
+    let (host, port) = if family == 6 { addr.rsplit_once('.')? } else { addr.rsplit_once(':')? };
+    let host = host.split('%').next()?.to_string();
+    Some((host, port.parse().ok()?))
+}
+
+/// Private, link-local and loopback addresses: your own network, never looked up.
+pub fn is_local_address(ip: &str) -> bool {
+    match ip.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(v4)) => v4.is_private() || v4.is_loopback() || v4.is_link_local() || v4.is_unspecified(),
+        Ok(std::net::IpAddr::V6(v6)) => {
+            let seg = v6.segments()[0];
+            v6.is_loopback() || v6.is_unspecified() || (seg & 0xfe00) == 0xfc00 || (seg & 0xffc0) == 0xfe80
+        }
+        Err(_) => true,
+    }
+}
+
+/// Who runs a server, from its reverse-DNS name.
+pub fn provider_for(host: &str) -> Option<&'static str> {
+    const KNOWN: &[(&str, &str)] = &[
+        ("1e100.net", "Google"),
+        ("googleusercontent.com", "Google Cloud"),
+        ("cloudfront.net", "Amazon CloudFront"),
+        ("amazonaws.com", "Amazon Web Services"),
+        ("awsglobalaccelerator.com", "Amazon Web Services"),
+        ("akamaitechnologies.com", "Akamai"),
+        ("akamaiedge.net", "Akamai"),
+        ("akamai.net", "Akamai"),
+        ("fastly.net", "Fastly"),
+        ("cloudflare.com", "Cloudflare"),
+        ("cloudflare.net", "Cloudflare"),
+        ("apple.com", "Apple"),
+        ("aaplimg.com", "Apple"),
+        ("icloud.com", "Apple iCloud"),
+        ("msedge.net", "Microsoft"),
+        ("azure.com", "Microsoft Azure"),
+        ("cloudapp.net", "Microsoft Azure"),
+        ("githubusercontent.com", "GitHub"),
+        ("github.com", "GitHub"),
+        ("facebook.com", "Meta"),
+        ("fbcdn.net", "Meta"),
+        ("zoom.us", "Zoom"),
+        ("slack-edge.com", "Slack"),
+        ("notion.so", "Notion"),
+        ("notion.com", "Notion"),
+    ];
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    KNOWN.iter().find(|(suffix, _)| h == *suffix || h.ends_with(&format!(".{suffix}"))).map(|(_, p)| *p)
+}
+
+/// "HTTPS", "DNS"… for well-known ports.
+pub fn service_for(port: u16, protocol: &str) -> &'static str {
+    match (port, protocol) {
+        (443, "UDP") => "HTTPS (QUIC)",
+        (443, _) => "HTTPS",
+        (80, _) => "HTTP",
+        (53, _) => "DNS",
+        (853, _) => "DNS over TLS",
+        (5223, _) => "Apple push",
+        (993, _) => "Mail (IMAP)",
+        (587 | 465, _) => "Mail (SMTP)",
+        (22, _) => "SSH",
+        (123, _) => "Time sync",
+        (3478..=3481, _) | (8801..=8810, _) => "Calls / video",
+        (5432, _) => "PostgreSQL",
+        (3306, _) => "MySQL",
+        _ => "",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndpointDelta {
+    pub app_key: String,
+    pub app_name: String,
+    pub system: bool,
+    pub ip: String,
+    pub port: u16,
+    pub protocol: String,
+    pub bytes_in: u64,
+    pub bytes_out: u64,
+}
+
+/// Per-connection counters into per-(app, server) deltas, like [`TrafficSampler`].
+#[derive(Default)]
+pub struct EndpointSampler {
+    prev: HashMap<(i32, String, String), (u64, u64)>,
+    prev_pids: std::collections::HashSet<i32>,
+    resolver: AppResolver,
+}
+
+impl EndpointSampler {
+    pub fn sample(&mut self, platform: &dyn PlatformApi, conns: &[(i32, String, Connection)]) -> Vec<EndpointDelta> {
+        let first = self.prev_pids.is_empty();
+        let alive = platform.all_pids();
+        let mut next: HashMap<(i32, String, String), (u64, u64)> =
+            self.prev.iter().filter(|((pid, _, _), _)| alive.contains(pid)).map(|(k, v)| (k.clone(), *v)).collect();
+        let mut out: HashMap<(String, String, u16, String), EndpointDelta> = HashMap::new();
+        for (pid, name, c) in conns {
+            let Some((ip, port)) = split_endpoint(&c.remote, c.family) else { continue };
+            if is_local_address(&ip) {
+                continue;
+            }
+            let id = (*pid, c.local.clone(), c.remote.clone());
+            let (din, dout) = match self.prev.get(&id) {
+                Some(&(pi, po)) => (c.bytes_in.saturating_sub(pi), c.bytes_out.saturating_sub(po)),
+                // The connection list is complete each time, so an unseen connection is new.
+                None if first => (0, 0),
+                None => (c.bytes_in, c.bytes_out),
+            };
+            next.insert(id, (c.bytes_in, c.bytes_out));
+            let who = self.resolver.resolve(platform, *pid, name);
+            let e = out.entry((who.key.clone(), ip.clone(), port, c.protocol.clone())).or_insert(EndpointDelta {
+                app_key: who.key,
+                app_name: who.name,
+                system: who.system,
+                ip,
+                port,
+                protocol: c.protocol.clone(),
+                bytes_in: 0,
+                bytes_out: 0,
+            });
+            e.bytes_in += din;
+            e.bytes_out += dout;
+        }
+        self.prev = next;
+        self.prev_pids = alive;
+        out.into_values().collect()
+    }
+}
+
+/// Reverse DNS for one address (blocking; call off the UI and monitor threads).
+pub fn reverse_dns(ip: &str) -> Option<String> {
+    let addr: std::net::IpAddr = ip.parse().ok()?;
+    let sock = std::net::SocketAddr::new(addr, 0);
+    let (storage, len) = socket_addr_raw(&sock);
+    let mut host = [0 as libc::c_char; 1025];
+    // SAFETY: storage holds a valid sockaddr of `len` bytes; host is a writable buffer.
+    let rc = unsafe {
+        libc::getnameinfo(
+            (&storage as *const libc::sockaddr_storage).cast(),
+            len,
+            host.as_mut_ptr(),
+            host.len() as libc::socklen_t,
+            std::ptr::null_mut(),
+            0,
+            libc::NI_NAMEREQD,
+        )
+    };
+    (rc == 0).then(|| unsafe { std::ffi::CStr::from_ptr(host.as_ptr()) }.to_string_lossy().into_owned())
+}
+
+fn socket_addr_raw(addr: &std::net::SocketAddr) -> (libc::sockaddr_storage, libc::socklen_t) {
+    // SAFETY: an all-zero sockaddr_storage is valid; we fill in one variant.
+    let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+    let len = match addr {
+        std::net::SocketAddr::V4(a) => {
+            let sin = libc::sockaddr_in {
+                sin_len: std::mem::size_of::<libc::sockaddr_in>() as u8,
+                sin_family: libc::AF_INET as libc::sa_family_t,
+                sin_port: a.port().to_be(),
+                sin_addr: libc::in_addr { s_addr: u32::from_ne_bytes(a.ip().octets()) },
+                sin_zero: [0; 8],
+            };
+            unsafe { std::ptr::write((&mut storage as *mut libc::sockaddr_storage).cast(), sin) };
+            std::mem::size_of::<libc::sockaddr_in>()
+        }
+        std::net::SocketAddr::V6(a) => {
+            let sin6 = libc::sockaddr_in6 {
+                sin6_len: std::mem::size_of::<libc::sockaddr_in6>() as u8,
+                sin6_family: libc::AF_INET6 as libc::sa_family_t,
+                sin6_port: a.port().to_be(),
+                sin6_flowinfo: 0,
+                sin6_addr: libc::in6_addr { s6_addr: a.ip().octets() },
+                sin6_scope_id: 0,
+            };
+            unsafe { std::ptr::write((&mut storage as *mut libc::sockaddr_storage).cast(), sin6) };
+            std::mem::size_of::<libc::sockaddr_in6>()
+        }
+    };
+    (storage, len as libc::socklen_t)
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct EndpointRow {
+    pub app_key: String,
+    pub app_name: String,
+    pub system: bool,
+    pub ip: String,
+    pub port: u16,
+    pub protocol: String,
+    /// Reverse-DNS name, when the server has one.
+    pub host: Option<String>,
+    pub provider: Option<String>,
+    pub service: String,
+    pub first_seen: i64,
+    pub last_seen: i64,
+    pub bytes_in: u64,
+    pub bytes_out: u64,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TrafficPoint {
@@ -341,9 +571,90 @@ impl Index {
         rows.collect()
     }
 
-    /// Deletes history older than `before` (traffic, and later sensors and devices).
+    /// Deletes history older than `before`.
     pub fn prune_traffic(&self, before: i64) -> rusqlite::Result<usize> {
-        self.conn.execute("DELETE FROM traffic WHERE hour < ?1", [before])
+        let a = self.conn.execute("DELETE FROM traffic WHERE hour < ?1", [before])?;
+        let b = self.conn.execute("DELETE FROM endpoints WHERE last_seen < ?1", [before])?;
+        let c = self.conn.execute("DELETE FROM hostnames WHERE resolved_at < ?1", [before])?;
+        Ok(a + b + c)
+    }
+
+    /// Records servers apps talked to since the previous sample.
+    pub fn add_endpoints(&self, at: i64, deltas: &[EndpointDelta]) -> rusqlite::Result<()> {
+        let mut stmt = self.conn.prepare(
+            "INSERT INTO endpoints (app_key, app_name, system, ip, port, protocol, first_seen, last_seen, bytes_in, bytes_out)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9)
+             ON CONFLICT (app_key, ip, port, protocol) DO UPDATE SET app_name = excluded.app_name,
+                 last_seen = excluded.last_seen, bytes_in = bytes_in + excluded.bytes_in, bytes_out = bytes_out + excluded.bytes_out",
+        )?;
+        for d in deltas {
+            stmt.execute(params![d.app_key, d.app_name, d.system, d.ip, d.port, d.protocol, at, d.bytes_in, d.bytes_out])?;
+        }
+        Ok(())
+    }
+
+    /// Server addresses not looked up yet, most recently seen first.
+    pub fn unresolved_ips(&self, limit: usize) -> rusqlite::Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT ip FROM endpoints WHERE ip NOT IN (SELECT ip FROM hostnames) GROUP BY ip ORDER BY MAX(last_seen) DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit], |r| r.get(0))?;
+        rows.collect()
+    }
+
+    pub fn set_hostname(&self, ip: &str, host: Option<&str>, at: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO hostnames (ip, host, resolved_at) VALUES (?1, ?2, ?3)",
+            params![ip, host, at],
+        )?;
+        Ok(())
+    }
+
+    /// Servers seen between `from` and `to`, optionally filtered by `query` (matches app,
+    /// host, provider-bearing host, IP or port), biggest traffic first.
+    pub fn endpoints(&self, from: i64, to: i64, query: &str, limit: usize) -> rusqlite::Result<Vec<EndpointRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT e.app_key, e.app_name, e.system, e.ip, e.port, e.protocol, h.host, e.first_seen, e.last_seen,
+                    e.bytes_in, e.bytes_out
+             FROM endpoints e LEFT JOIN hostnames h ON h.ip = e.ip
+             WHERE e.last_seen >= ?1 AND e.first_seen < ?2",
+        )?;
+        let q = query.trim().to_lowercase();
+        let rows = stmt.query_map(params![from, to], |r| {
+            let host: Option<String> = r.get(6)?;
+            let port: u16 = r.get(4)?;
+            let protocol: String = r.get(5)?;
+            Ok(EndpointRow {
+                app_key: r.get(0)?,
+                app_name: r.get(1)?,
+                system: r.get(2)?,
+                ip: r.get(3)?,
+                provider: host.as_deref().and_then(provider_for).map(String::from),
+                service: service_for(port, &protocol).to_string(),
+                port,
+                protocol,
+                host,
+                first_seen: r.get(7)?,
+                last_seen: r.get(8)?,
+                bytes_in: r.get(9)?,
+                bytes_out: r.get(10)?,
+            })
+        })?;
+        let mut out: Vec<EndpointRow> = rows
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .filter(|e| {
+                q.is_empty()
+                    || [Some(&e.app_name), e.host.as_ref(), e.provider.as_ref(), Some(&e.ip), Some(&e.service)]
+                        .into_iter()
+                        .flatten()
+                        .any(|f| f.to_lowercase().contains(&q))
+                    || e.port.to_string() == q
+            })
+            .collect();
+        out.sort_by_key(|e| std::cmp::Reverse(e.bytes_in + e.bytes_out));
+        out.truncate(limit);
+        Ok(out)
     }
 }
 
@@ -483,6 +794,72 @@ tcp4 192.168.1.5:61002<->52.1.2.3:5432,SynSent,0,0,
         assert!(d > 50_000.0 && d < 120_000.0, "{d}");
         assert!(u > 5_000.0 && u < 12_000.0, "{u}");
         assert_eq!(m.rate(&[c("en0", 10, 10)]), (0.0, 0.0), "interface reset");
+    }
+
+    #[test]
+    fn endpoint_helpers() {
+        assert_eq!(split_endpoint("140.82.112.3:443", 4), Some(("140.82.112.3".into(), 443)));
+        assert_eq!(split_endpoint("2606:4700::6810:84e5.443", 6), Some(("2606:4700::6810:84e5".into(), 443)));
+        assert_eq!(split_endpoint("fe80::1%en0.5353", 6), Some(("fe80::1".into(), 5353)));
+        for local in ["192.168.1.5", "10.0.0.1", "172.20.1.1", "127.0.0.1", "169.254.3.4", "fe80::1", "fd00::5", "::1", "garbage"] {
+            assert!(is_local_address(local), "{local}");
+        }
+        assert!(!is_local_address("142.250.183.14") && !is_local_address("2606:4700::1"));
+        assert_eq!(provider_for("lhr25s34-in-f14.1e100.net"), Some("Google"));
+        assert_eq!(provider_for("server-13-224-1-2.bom50.r.cloudfront.net."), Some("Amazon CloudFront"));
+        assert_eq!(provider_for("notion.so"), Some("Notion"));
+        assert_eq!(provider_for("example.org"), None);
+        assert_eq!(provider_for("not1e100.net"), None, "suffix must be a whole label");
+        assert_eq!(service_for(443, "UDP"), "HTTPS (QUIC)");
+        assert_eq!(service_for(53, "UDP"), "DNS");
+    }
+
+    #[test]
+    fn reverse_dns_of_a_public_resolver() {
+        // Network-dependent: only asserts shape when a name comes back.
+        if let Some(h) = reverse_dns("8.8.8.8") {
+            assert!(h.contains("google"), "{h}");
+        }
+        assert_eq!(reverse_dns("not an ip"), None);
+    }
+
+    #[test]
+    fn endpoint_sampler_and_search() {
+        let f = Fake;
+        let mut s = EndpointSampler::default();
+        let conn = |remote: &str, family, i, o| Connection {
+            protocol: "TCP".into(),
+            family,
+            local: "192.168.1.5:50000".into(),
+            remote: remote.into(),
+            state: "Established".into(),
+            bytes_in: i,
+            bytes_out: o,
+        };
+        let c1 = vec![(10, "Google Chrome".to_string(), conn("142.250.1.1:443", 4, 5000, 100)), (11, "Google Chrome He".to_string(), conn("192.168.1.1:53", 4, 9, 9))];
+        assert!(s.sample(&f, &c1).iter().all(|d| d.bytes_in == 0), "baseline");
+        let c2 = vec![(10, "Google Chrome".to_string(), conn("142.250.1.1:443", 4, 8000, 300))];
+        let d = s.sample(&f, &c2);
+        assert_eq!(d.len(), 1, "local DNS server skipped");
+        assert_eq!((d[0].app_name.as_str(), d[0].bytes_in, d[0].bytes_out, d[0].port), ("Google Chrome", 3000, 200, 443));
+
+        let idx = Index::open_in_memory().unwrap();
+        idx.add_endpoints(1000, &d).unwrap();
+        idx.add_endpoints(1060, &d).unwrap();
+        assert_eq!(idx.unresolved_ips(10).unwrap(), ["142.250.1.1"]);
+        idx.set_hostname("142.250.1.1", Some("lhr25s34-in-f14.1e100.net"), 1070).unwrap();
+        assert!(idx.unresolved_ips(10).unwrap().is_empty());
+        let rows = idx.endpoints(0, 2000, "", 10).unwrap();
+        assert_eq!(rows.len(), 1);
+        let r = &rows[0];
+        assert_eq!((r.bytes_in, r.first_seen, r.last_seen), (6000, 1000, 1060));
+        assert_eq!((r.provider.as_deref(), r.service.as_str()), (Some("Google"), "HTTPS"));
+        assert_eq!(idx.endpoints(0, 2000, "google", 10).unwrap().len(), 1, "matches provider");
+        assert_eq!(idx.endpoints(0, 2000, "1e100", 10).unwrap().len(), 1, "matches host");
+        assert_eq!(idx.endpoints(0, 2000, "chrome", 10).unwrap().len(), 1, "matches app");
+        assert_eq!(idx.endpoints(0, 2000, "443", 10).unwrap().len(), 1, "matches port");
+        assert!(idx.endpoints(0, 2000, "slack", 10).unwrap().is_empty());
+        assert!(idx.endpoints(1100, 2000, "", 10).unwrap().is_empty(), "outside the period");
     }
 
     #[test]
