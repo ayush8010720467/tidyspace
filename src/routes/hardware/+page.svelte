@@ -10,6 +10,7 @@
   import PointerCheck from "$lib/components/hw/PointerCheck.svelte";
   import RefreshCheck from "$lib/components/hw/RefreshCheck.svelte";
   import SpeakerCheck from "$lib/components/hw/SpeakerCheck.svelte";
+  import Skeleton from "$lib/components/Skeleton.svelte";
 
   let report = $state<HardwareReport | null>(null);
   let error = $state<string | null>(null);
@@ -60,7 +61,8 @@
       <PixelCheck displays={report.displays} />
       <RefreshCheck display={main} />
     {:else if !error}
-      <p class="muted">Reading battery, disk and displays…</p>
+      <!-- The four system-read cards, at their usual size, while macOS answers. -->
+      {#each [190, 120, 120, 150] as h, i (i)}<Skeleton height={h} radius={10} />{/each}
     {/if}
     <CameraCheck />
     <MicCheck />

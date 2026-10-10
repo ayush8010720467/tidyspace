@@ -9,6 +9,7 @@
 
   let tab = $state<"usage" | "log">("usage");
   import StatTile from "$lib/components/StatTile.svelte";
+  import Skeleton from "$lib/components/Skeleton.svelte";
 
   const WINDOW = 60; // seconds of live history
   let down = $state<number[]>([]);
@@ -127,12 +128,15 @@
     />
   </section>
 
-  {#if nowApps.length > 0}
-    <section class="card">
-      <h2>Using the network right now</h2>
+  <!-- Always shown with room for five apps: rows come and go every 2 s, the card doesn't. -->
+  <section class="card now">
+    <h2>Using the network right now</h2>
+    {#if nowApps.length === 0}
+      <p class="muted quiet">No app is sending or receiving right now.</p>
+    {:else}
       <table>
         <tbody>
-          {#each nowApps.slice(0, 8) as a (a.key)}
+          {#each nowApps.slice(0, 5) as a (a.key)}
             <tr>
               <td>{a.name}{#if a.system}<span class="muted"> · macOS</span>{/if}</td>
               <td class="num">↓ {formatRate(a.bytesIn)}</td>
@@ -141,8 +145,8 @@
           {/each}
         </tbody>
       </table>
-    </section>
-  {/if}
+    {/if}
+  </section>
 
   <!-- One filter row above the charts it scopes. -->
   <div class="filters" role="radiogroup" aria-label="Period">
@@ -166,7 +170,11 @@
 
   <section class="card" class:dim={loading}>
     <h2>Apps</h2>
-    {#if !history || history.apps.length === 0}
+    {#if !history}
+      <div aria-busy="true" style="display: grid; gap: 8px">
+        {#each Array.from({ length: 5 }) as _, i (i)}<Skeleton height={20} />{/each}
+      </div>
+    {:else if history.apps.length === 0}
       <p class="muted">Nothing recorded for this period yet. TidySpace records traffic every minute while it runs.</p>
     {:else}
       <table class="apps">
@@ -262,6 +270,14 @@
   }
   .dim {
     opacity: 0.55;
+  }
+  .now {
+    /* Title + five rows: the card keeps this height whatever is in it. */
+    min-height: 224px;
+    align-content: start;
+  }
+  .quiet {
+    margin: 8px 0 0;
   }
   .live {
     display: grid;

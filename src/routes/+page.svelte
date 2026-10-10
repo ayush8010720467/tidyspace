@@ -10,6 +10,7 @@
   import ScanButton from "$lib/components/ScanButton.svelte";
   import ScanProgress from "$lib/components/ScanProgress.svelte";
   import StatTile from "$lib/components/StatTile.svelte";
+  import Skeleton from "$lib/components/Skeleton.svelte";
 
   let volume = $derived(scan.volume);
   let summary = $derived(scan.summary);
@@ -45,9 +46,8 @@
   <header>
     <div>
       <h1>Storage</h1>
-      {#if summary}
-        <p class="sub">Last scanned {formatAgo(summary.finishedAt)} · {formatCount(summary.files)} files</p>
-      {/if}
+      <!-- Always present (empty when there's no scan) so the header never changes height. -->
+      <p class="sub">{summary ? `Last scanned ${formatAgo(summary.finishedAt)} · ${formatCount(summary.files)} files` : " "}</p>
     </div>
     <ScanButton />
   </header>
@@ -74,11 +74,27 @@
       <h2>What's using your disk</h2>
       <CapacityBar {segments} total={volume.total} />
     </section>
+  {:else if !scan.loaded}
+    <section class="kpis" aria-busy="true">
+      <Skeleton height={72} />
+      <Skeleton height={52} />
+      <Skeleton height={52} />
+      <Skeleton height={52} />
+    </section>
+    <section class="card"><Skeleton height={14} width={180} /><div class="gap"></div><Skeleton height={24} /><div class="gap"></div><Skeleton height={56} /></section>
   {/if}
 
   <ScanProgress />
 
   {#if summary}
+    <CleanupCard />
+
+    <section class="card">
+      <h2>By category</h2>
+      <CategoryBars rows={byCategory} />
+    </section>
+
+    <!-- Last on the page: it depends on a second, later check, and mustn't push cards down. -->
     {#if summary.denied > 0 && settings.fda === false}
       <div class="notice">
         <span>
@@ -88,13 +104,8 @@
         <button onclick={() => openFullDiskAccess()}>Open Settings</button>
       </div>
     {/if}
-
-    <CleanupCard />
-
-    <section class="card">
-      <h2>By category</h2>
-      <CategoryBars rows={byCategory} />
-    </section>
+  {:else if !scan.loaded}
+    <section class="card" aria-busy="true"><Skeleton height={14} width={160} /><div class="gap"></div><Skeleton height={220} /></section>
   {:else if !scan.running}
     <section class="card empty">
       <h2>See what's taking up space</h2>
@@ -128,7 +139,11 @@
     font-weight: 600;
     margin: 0 0 14px;
   }
+  .gap {
+    height: 12px;
+  }
   .sub {
+    min-height: 1.2em;
     margin: 4px 0 0;
     color: var(--text-muted);
     font-size: 13px;

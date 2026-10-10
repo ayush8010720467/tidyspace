@@ -14,6 +14,8 @@
   import ConfirmDialog from "$lib/components/ConfirmDialog.svelte";
   import UsageHeatmap from "$lib/components/UsageHeatmap.svelte";
   import UsageTimeline from "$lib/components/UsageTimeline.svelte";
+  import Skeleton from "$lib/components/Skeleton.svelte";
+  import { toasts } from "$lib/toast.svelte";
 
   let data = $state<PrivacyOverview | null>(null);
   let week = $state<SensorSession[]>([]);
@@ -21,7 +23,6 @@
   let showDenied = $state(false);
   let confirm = $state<GrantRow | null>(null);
   let busy = $state(false);
-  let notice = $state<string | null>(null);
   let error = $state<string | null>(null);
 
   async function load() {
@@ -65,13 +66,16 @@
     busy = true;
     try {
       const gone = await revokePermission(g.service, g.client);
-      notice = gone
-        ? `${g.appName} no longer has ${g.serviceLabel} access. If it's running, quit and reopen it to be sure.`
-        : `macOS didn't confirm the change for ${g.appName}. Opening System Settings so you can turn it off there.`;
+      toasts.show(
+        gone
+          ? `${g.appName} no longer has ${g.serviceLabel} access. If it's running, quit and reopen it to be sure.`
+          : `macOS didn't confirm the change for ${g.appName}. Opening System Settings so you can turn it off there.`,
+        gone ? "info" : "error",
+      );
       if (!gone && g.anchor) await openPrivacySettings(g.anchor);
       await load();
     } catch (e) {
-      notice = `Couldn't revoke: ${e}`;
+      toasts.show(`Couldn't revoke: ${e}`, "error");
     } finally {
       busy = false;
       confirm = null;
@@ -99,7 +103,6 @@
   </header>
 
   {#if error}<p class="error">{error}</p>{/if}
-  {#if notice}<p class="notice" role="status">{notice}</p>{/if}
 
   {#if data}
     <section class="now">
@@ -224,6 +227,11 @@
         {/if}
       </section>
     {/if}
+  {:else if !error}
+    <section class="now" aria-busy="true"><Skeleton height={52} width={260} /><Skeleton height={52} width={260} /></section>
+    <Skeleton height={60} />
+    <section class="card"><Skeleton height={14} width={260} /><Skeleton height={90} /></section>
+    <section class="card"><Skeleton height={14} width={200} /><Skeleton height={150} /></section>
   {/if}
 </div>
 
@@ -269,6 +277,9 @@
     gap: 12px;
   }
   .chip {
+    /* Two lines tall even when "off", so turning on doesn't grow the row. */
+    min-height: 52px;
+    box-sizing: border-box;
     display: flex;
     gap: 10px;
     align-items: center;

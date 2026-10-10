@@ -6,6 +6,7 @@
   import { takePendingScan } from "$lib/api";
   import { scan } from "$lib/scan.svelte";
   import { settings } from "$lib/settings.svelte";
+  import Toasts from "$lib/components/Toasts.svelte";
 
   let { children }: { children: Snippet } = $props();
 
@@ -55,6 +56,7 @@
     {@render children()}
   </main>
 </div>
+<Toasts />
 
 <style>
   :root {
@@ -187,5 +189,7 @@
   main {
     overflow: auto;
     min-width: 0;
+    /* Reserve the scrollbar's width so pages don't shift sideways when it appears. */
+    scrollbar-gutter: stable;
   }
 </style>

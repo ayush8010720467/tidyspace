@@ -3,8 +3,10 @@
   import { formatAgo, formatBytes } from "$lib/format";
   import { scan } from "$lib/scan.svelte";
   import RiskBadge from "./RiskBadge.svelte";
+  import Skeleton from "./Skeleton.svelte";
 
   let groups = $state<CandidateGroup[]>([]);
+  let loaded = $state(false);
   let open = $state<string | null>(null);
 
   $effect(() => {
@@ -12,7 +14,8 @@
     if (!scan.summary) return;
     cleanupCandidates()
       .then((g) => (groups = g))
-      .catch(() => (groups = []));
+      .catch(() => (groups = []))
+      .finally(() => (loaded = true));
   });
 
   let total = $derived(groups.reduce((s, g) => s + g.bytes, 0));
@@ -21,7 +24,10 @@
   const home = (p: string) => p.replace(/^\/Users\/[^/]+/, "~");
 </script>
 
-{#if groups.length > 0}
+{#if !loaded}
+  <!-- Holds the card's usual height while candidates load. -->
+  <section class="card" aria-busy="true"><Skeleton height={14} width={180} /><div style="height: 12px"></div><Skeleton height={260} /></section>
+{:else if groups.length > 0}
   <section class="card">
     <header>
       <h2>Caches & leftovers</h2>

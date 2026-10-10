@@ -6,6 +6,7 @@
   import ScanButton from "$lib/components/ScanButton.svelte";
   import ScanProgress from "$lib/components/ScanProgress.svelte";
   import Treemap from "$lib/components/Treemap.svelte";
+  import Skeleton from "$lib/components/Skeleton.svelte";
 
   let dir = $state<number | null>(null);
   let listing = $state<DirListing | null>(null);
@@ -102,6 +103,10 @@
         {/each}
       </tbody>
     </table>
+  {:else if !listing && !error}
+    <!-- Map and table at their final size while the first listing loads. -->
+    <Skeleton height={430} radius={10} />
+    <Skeleton height={240} radius={10} />
   {:else if !scan.running && !loading}
     <div class="empty">
       <p>No scan yet. Scan your Mac to explore what's using space.</p>

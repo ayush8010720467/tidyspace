@@ -1,6 +1,7 @@
 <script lang="ts">
   import { openFullDiskAccess } from "$lib/api";
   import { settings } from "$lib/settings.svelte";
+  import Skeleton from "$lib/components/Skeleton.svelte";
 
   const PERIODS = [
     { days: 90, label: "3 months" },
@@ -66,6 +67,8 @@
         <button class="link" onclick={() => settings.recheckAccess()}>I've turned it on: check again</button>
       {/if}
     </section>
+  {:else}
+    {#each [110, 70, 120] as h, i (i)}<Skeleton height={h} radius={10} />{/each}
   {/if}
 </div>
 

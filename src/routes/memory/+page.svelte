@@ -15,12 +15,13 @@
   import CapacityBar from "$lib/components/CapacityBar.svelte";
   import ConfirmDialog from "$lib/components/ConfirmDialog.svelte";
   import StatTile from "$lib/components/StatTile.svelte";
+  import Skeleton from "$lib/components/Skeleton.svelte";
+  import { toasts } from "$lib/toast.svelte";
 
   let snap = $state<MemorySnapshot | null>(null);
   let items = $state<LaunchItem[]>([]);
   let error = $state<string | null>(null);
   let confirm = $state<{ app: AppUsage; force: boolean } | null>(null);
-  let notice = $state<string | null>(null);
   let showAll = $state(false);
 
   async function refresh() {
@@ -74,12 +75,13 @@
 
   async function quit(app: AppUsage, force: boolean) {
     const r = await quitApp(app.pids, force);
-    notice =
+    const text =
       r.signalled > 0
         ? force
           ? `${app.name} was force quit.`
           : `Asked ${app.name} to quit. It may ask you to save first.`
         : `Couldn't quit ${app.name}: ${r.refused.join(", ") || "it may have quit already"}.`;
+    toasts.show(text, r.signalled > 0 ? "info" : "error");
     confirm = null;
     setTimeout(refresh, 1500);
   }
@@ -98,11 +100,12 @@
     {#if snap}
       {@const p = PRESSURE[snap.system.pressure]}
       <span class="pressure {p.tone}"><span class="icon" aria-hidden="true">{p.icon}</span>Memory pressure: {p.label}</span>
+    {:else}
+      <Skeleton height={16} width={190} />
     {/if}
   </header>
 
   {#if error}<p class="error">{error}</p>{/if}
-  {#if notice}<p class="notice" role="status">{notice}</p>{/if}
 
   {#if snap}
     {@const m = snap.system}
@@ -208,6 +211,13 @@
           </tbody>
         </table>
       {/if}
+    </section>
+  {:else if !error}
+    <!-- Same shape as the loaded page: tiles, bar, list. -->
+    <section class="kpis" aria-busy="true"><Skeleton height={72} /><Skeleton height={52} /><Skeleton height={52} /></section>
+    <section class="card"><Skeleton height={14} width={160} /><div style="height: 12px"></div><Skeleton height={24} /><div style="height: 12px"></div><Skeleton height={40} /></section>
+    <section class="card">
+      <div style="display: grid; gap: 10px">{#each Array.from({ length: 8 }) as _, i (i)}<Skeleton height={28} />{/each}</div>
     </section>
   {/if}
 </div>

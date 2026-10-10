@@ -17,6 +17,7 @@
   import ConfirmDialog from "$lib/components/ConfirmDialog.svelte";
   import RiskBadge from "$lib/components/RiskBadge.svelte";
   import ScanButton from "$lib/components/ScanButton.svelte";
+  import Skeleton from "$lib/components/Skeleton.svelte";
 
   const RANGES = [
     { days: 90, label: "3 months" },
@@ -30,6 +31,7 @@
   let selected = $state(new Set<string>());
   let expanded = $state(new Set<string>());
   let loading = $state(false);
+  let loaded = $state(false);
   let error = $state<string | null>(null);
   let confirming = $state(false);
   let busy = $state(false);
@@ -54,6 +56,7 @@
       error = String(e);
     } finally {
       loading = false;
+      loaded = true;
     }
   }
 
@@ -180,7 +183,9 @@
     </div>
   {/if}
 
-  {#if !scan.summary}
+  {#if !scan.loaded}
+    <Skeleton height={300} radius={10} />
+  {:else if !scan.summary}
     <p class="muted">Scan your Mac first to see what can be cleaned up.</p>
   {:else}
     <div class="toolbar">
@@ -259,7 +264,13 @@
           {/if}
         </div>
       {:else}
-        {#if !loading}<p class="muted">Nothing to clean up. Nice and tidy.</p>{/if}
+        {#if !loaded}
+          <div aria-busy="true" style="display: grid; gap: 10px; padding: 10px 0">
+            {#each Array.from({ length: 8 }) as _, i (i)}<Skeleton height={36} />{/each}
+          </div>
+        {:else}
+          <p class="muted">Nothing to clean up. Nice and tidy.</p>
+        {/if}
       {/each}
     </section>
 

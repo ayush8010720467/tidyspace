@@ -151,8 +151,12 @@ const startup = [
   { label: "us.zoom.ZoomDaemon", plist: "/Library/LaunchDaemons/us.zoom.ZoomDaemon.plist", program: "/Library/PrivilegedHelperTools/us.zoom.ZoomDaemon", scope: "system", runAtLoad: true, keepAlive: true, disabled: false, running: false },
 ];
 
+/** Answer like the real backend: after a short, realistic delay. */
+const LATENCY_MS = 250;
+
 export function installDevMock() {
-  mockIPC((cmd, args) => {
+  mockIPC(async (cmd, args) => {
+    await new Promise((r) => setTimeout(r, LATENCY_MS));
     // Like Tauri's Rust side: integer arguments must be integers.
     for (const [k, v] of Object.entries((args ?? {}) as Record<string, unknown>)) {
       if (typeof v === "number" && ["from", "to", "bucket", "id", "dir"].includes(k) && !Number.isInteger(v)) {

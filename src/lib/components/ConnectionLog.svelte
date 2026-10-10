@@ -29,6 +29,7 @@
   let rows = $state<LogRow[]>([]);
   let apps = $state(new Map<string, string>());
   let selected = $state<LogRow | null>(null);
+  let loaded = $state(false);
   let now = $state(Date.now() / 1000);
 
   async function load() {
@@ -39,6 +40,7 @@
     for (const r of rows) next.set(r.appKey, r.appName);
     apps = next;
     if (selected) selected = rows.find((r) => r.id === selected!.id) ?? selected;
+    loaded = true;
   }
 
   onMount(() => {
@@ -140,7 +142,7 @@
               </td>
             </tr>
           {:else}
-            <tr><td colspan="9" class="empty">No connections in this window yet. Open an app that uses the internet and they'll appear within 2 seconds.</td></tr>
+            <tr><td colspan="9" class="empty">{#if !loaded}Loading…{:else}No connections in this window yet. Open an app that uses the internet and they'll appear within 2 seconds.{/if}</td></tr>
           {/each}
         </tbody>
       </table>

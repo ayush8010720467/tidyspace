@@ -1,12 +1,14 @@
 <script lang="ts">
   import { networkEndpoints, type EndpointRow } from "$lib/api";
   import { formatAgo, formatBytes } from "$lib/format";
+  import Skeleton from "./Skeleton.svelte";
 
   let { from, to }: { from: number; to: number } = $props();
 
   let query = $state("");
   let rows = $state<EndpointRow[]>([]);
   let loading = $state(false);
+  let loaded = $state(false);
   let open = $state(new Set<string>());
 
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -14,6 +16,7 @@
     loading = true;
     rows = await networkEndpoints(from, to, query).catch(() => []);
     loading = false;
+    loaded = true;
   }
   $effect(() => {
     void from;
@@ -54,7 +57,11 @@
     <input type="search" placeholder="Search apps, servers, providers, IPs…" bind:value={query} aria-label="Search servers" />
   </div>
 
-  {#if groups.length === 0}
+  {#if !loaded}
+    <div aria-busy="true" style="display: grid; gap: 8px">
+      {#each Array.from({ length: 4 }) as _, i (i)}<Skeleton height={22} />{/each}
+    </div>
+  {:else if groups.length === 0}
     <p class="muted">{query ? "No matches." : "Nothing recorded for this period yet. TidySpace records connections every minute while it runs."}</p>
   {:else}
     {#each groups as [key, g] (key)}
