@@ -349,6 +349,10 @@ export function installDevMock() {
           ],
         };
       }
+      case "camera_hardware":
+        return "FaceTime HD Camera (Built-in)";
+      case "restart_camera_service":
+        return null;
       case "clear_history":
       case "test_notification":
         return null;

@@ -461,6 +461,8 @@ export const devicesOverview = (from: number, to: number) =>
   invoke<{ devices: DeviceRow[]; events: DeviceEvent[] }>("devices_overview", { from: secs(from), to: secs(to) });
 export const clearHistory = () => invoke<void>("clear_history");
 export const testNotification = () => invoke<void>("test_notification");
+export const cameraHardware = () => invoke<string | null>("camera_hardware");
+export const restartCameraService = () => invoke<void>("restart_camera_service");
 export const cancelDuplicates = () => invoke<void>("cancel_duplicates");
 export const replaceWithClones = (keep: string, extras: string[]) =>
   invoke<CloneReport>("replace_with_clones", { keep, extras });

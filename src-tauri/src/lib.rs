@@ -89,6 +89,8 @@ pub fn run() {
             commands::devices_overview,
             commands::clear_history,
             commands::test_notification,
+            commands::camera_hardware,
+            commands::restart_camera_service,
             commands::privacy_overview,
             commands::sensor_history,
             commands::revoke_permission,

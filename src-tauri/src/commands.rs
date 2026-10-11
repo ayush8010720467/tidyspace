@@ -479,6 +479,35 @@ pub fn test_notification(app: AppHandle) {
     crate::shell::notify(&app, |_| true, "TidySpace notifications are on", "You'll see alerts like this one.");
 }
 
+/// The camera found on the USB bus, if any: lets the camera test tell "no camera" apart
+/// from "camera present but macOS isn't providing it".
+#[tauri::command(async)]
+pub fn camera_hardware() -> Option<String> {
+    tidyspace_core::current()
+        .devices(tidyspace_core::devices::DeviceKind::Usb)?
+        .into_iter()
+        .find(|d| {
+            let n = d.name.to_lowercase();
+            n.contains("camera") || n.contains("facetime") || n.contains("webcam")
+        })
+        .map(|d| d.name)
+}
+
+/// Restarts macOS's camera services (they relaunch on demand). macOS asks the user for an
+/// administrator password in its own dialog; nothing else is run.
+#[tauri::command(async)]
+pub fn restart_camera_service() -> Result<(), String> {
+    let script = r#"do shell script "/usr/bin/killall VDCAssistant AppleCameraAssistant 2>/dev/null; exit 0" with administrator privileges"#;
+    let out = std::process::Command::new("/usr/bin/osascript").args(["-e", script]).output().map_err(err)?;
+    if out.status.success() {
+        Ok(())
+    } else if String::from_utf8_lossy(&out.stderr).contains("-128") {
+        Err("Cancelled".into())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
 /// Battery, startup disk and display readings (takes about half a second).
 #[tauri::command(async)]
 pub fn hardware_report() -> tidyspace_core::hardware::HardwareReport {
